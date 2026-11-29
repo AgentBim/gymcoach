@@ -33,7 +33,7 @@ export function useRoster(coachId) {
       supabase.from('messages').select('id, athlete_id, sender, created_at, unsent_at').eq('coach_id', coachId).eq('sender', 'coach').gte('created_at', new Date(Date.now() - 3 * 86400000).toISOString()),
       ids.length
         ? supabase.from('workout_feedback')
-            .select('id, athlete_id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, workouts(name)')
+            .select('id, athlete_id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, completion_snapshot, workouts(name)')
             .in('athlete_id', ids)
             .order('submitted_at', { ascending: false })
         : Promise.resolve({ data: [] }),

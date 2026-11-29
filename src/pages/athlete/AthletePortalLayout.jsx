@@ -1,7 +1,7 @@
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAthleteAuth } from '../../hooks/useAthleteAuth'
 import { AthletePortalProvider, useAthletePortal } from '../../hooks/useAthletePortal'
-import { Icon } from '../../components/ui'
+import { Button, Icon } from '../../components/ui'
 
 const TABS = [
   { to: '/athlete', end: true, icon: 'today', label: 'Today' },
@@ -31,7 +31,19 @@ function Shell() {
       )}
 
       <div style={{ flex: 1, width: '100%', maxWidth: 600, margin: '0 auto', boxSizing: 'border-box', padding: chromeless || onCoach ? 0 : `18px 16px ${chromeless ? 0 : 96}px` }}>
-        {portal.loading ? <div style={{ color: 'var(--mu)', textAlign: 'center', padding: 40 }}>Loading…</div> : <Outlet />}
+        {portal.loading ? <div role="status" style={{ color: 'var(--mu)', textAlign: 'center', padding: 40 }}>Loading your training…</div>
+          : !portal.hasData ? <div style={{ padding: '28px 16px', display: 'grid', gap: 14 }}>
+            <h1 style={{ fontFamily: 'var(--font-head)', fontSize: 28 }}>Your training couldn’t load</h1>
+            <p role="alert" style={{ color: 'var(--mu2)', lineHeight: 1.5 }}>{portal.error?.message || 'Check your connection, then try again. Your saved workout progress stays on this device.'}</p>
+            <Button variant="primary" onClick={portal.refresh}>Retry</Button>
+          </div> : <>
+            {portal.refreshing && !portal.error && <div role="status" style={{ padding: '8px 12px', fontSize: 12, color: 'var(--mu2)' }}>Updating your training…</div>}
+            {portal.error && <div role="status" style={{ margin: chromeless || onCoach ? 12 : '0 0 16px', padding: 14, border: '1px solid var(--br2)', borderRadius: 12, background: 'var(--s2)', display: 'grid', gap: 8 }}>
+              <span style={{ fontSize: 13, lineHeight: 1.5 }}>Couldn’t update your training. Showing the last loaded schedule and completions. Reconnect before logging a workout.</span>
+              <Button size="sm" onClick={portal.refresh} disabled={portal.refreshing}>{portal.refreshing ? 'Retrying…' : 'Retry'}</Button>
+            </div>}
+            <Outlet />
+          </>}
       </div>
 
       {!chromeless && (

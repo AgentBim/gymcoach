@@ -73,7 +73,7 @@ export async function batchComputeStreaks(athleteRows, programsById) {
  * completedMap:   Map(athleteId -> Set('YYYY-MM-DD'))
  * overridesMap:   Map(athleteId -> Map('YYYY-MM-DD' -> { day_type, workout_id, notes })), optional
  */
-export function computeStreaks(athleteRows, programsById, programDaysMap, completedMap, overridesMap = new Map()) {
+export function computeStreaks(athleteRows, programsById, programDaysMap, completedMap, overridesMap = new Map(), { persist = true } = {}) {
   const today = todayLocal()
   const yesterday = shiftDateStr(today, -1)
   const result = new Map()
@@ -105,10 +105,14 @@ export function computeStreaks(athleteRows, programsById, programDaysMap, comple
     }
   }
 
-  if (toPersist.length > 0) {
-    supabase.from('athletes').upsert(toPersist).then(({ error }) => {
-      if (error) console.error('Failed to persist streak cache', error)
-    })
+  if (persist) {
+    // Cache writes belong to coach views. UPDATE avoids attempting a partial
+    // athlete INSERT, which needs required profile fields before ON CONFLICT.
+    for (const { id, ...cache } of toPersist) {
+      supabase.from('athletes').update(cache).eq('id', id).then(({ error }) => {
+        if (error) console.error('Failed to persist streak cache', error)
+      }).catch(error => console.error('Failed to persist streak cache', error))
+    }
   }
 
   return result

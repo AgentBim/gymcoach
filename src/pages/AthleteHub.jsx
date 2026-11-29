@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import Layout from '../components/Layout'
 import AssignWorkoutDialog from '../components/AssignWorkoutDialog'
 import ComposeDialog from '../components/ComposeDialog'
+import WorkoutCompletionReview from '../components/WorkoutCompletionReview'
+import { CollectionStatus } from '../components/CollectionLoading'
 import { templatesFor } from '../lib/templates'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
@@ -19,13 +21,14 @@ const TYPE_OPTS = [{ value: 'training', label: 'Training' }, { value: 'rest', la
 const STATUS_TEXT = { done: 'Done', missed: 'Missed', due: 'Due, not logged', scheduled: 'Scheduled', optional: 'Optional', rest: '' }
 
 function WorkoutList({ workoutId }) {
-  const { exercises, prehabExercises, loading } = useWorkoutPreview(workoutId)
-  if (loading) return <div style={{ fontSize: 13, color: 'var(--mu2)' }}>Loading…</div>
+  const { exercises, prehabExercises, loading, refreshing, error, reload, hasData, unavailable } = useWorkoutPreview(workoutId)
+  if (loading || (error && !hasData)) return <CollectionStatus name="workout" loading={loading} error={error} onRetry={reload} />
+  if (unavailable) return <p style={{ fontSize: 13, color: 'var(--mu2)' }}>This workout is no longer available.</p>
   const rows = [...prehabExercises.map(x => ({ ...x, pre: true })), ...exercises]
   return (
-    <ol style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13.5 }}>
+    <><CollectionStatus name="workout" refreshing={refreshing} error={error} onRetry={reload} /><ol style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13.5 }}>
       {rows.map(x => <li key={x.id}>{x.exercises?.name}{x.pre && <span style={{ color: 'var(--mu)' }}> · prehab</span>}</li>)}
-    </ol>
+    </ol></>
   )
 }
 
@@ -82,7 +85,7 @@ export default function AthleteHub() {
         : Promise.resolve({ data: [] }),
       supabase.from('athlete_day_overrides').select('date, day_type, workout_id, notes, workouts(id, name)').eq('athlete_id', id),
       supabase.from('workout_feedback')
-        .select('id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, workouts(id, name)')
+        .select('id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, completion_snapshot, workouts(id, name)')
         .eq('athlete_id', id).order('submitted_at', { ascending: false }),
       supabase.from('workout_assignments').select('id, assigned_at, assignment_token, workouts(id, name)').eq('athlete_id', id).is('revoked_at', null).order('assigned_at', { ascending: false }),
       supabase.from('workouts').select('id, name').eq('coach_id', user.id).eq('program_generated', false).is('archived_at', null).order('name'),
@@ -330,11 +333,13 @@ export default function AthleteHub() {
 
           {pick.log && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {pick.log.exercises_total > 0 && <Chip tone="text">Exercises {pick.log.exercises_completed}/{pick.log.exercises_total}</Chip>}
+              {!pick.log.completion_snapshot && pick.log.exercises_total > 0 && <Chip tone="text">Main exercises {pick.log.exercises_completed}/{pick.log.exercises_total}</Chip>}
               {pick.log.rpe && <Chip tone="text" mono>RPE {pick.log.rpe}</Chip>}
               {feel && <Chip tone={feel.tone}>{feel.label}</Chip>}
             </div>
           )}
+
+          {pick.log && <WorkoutCompletionReview snapshot={pick.log.completion_snapshot} />}
 
           {editable && (
             <div style={{ borderTop: '1px solid var(--br)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 12 }}>

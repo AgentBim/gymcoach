@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import Layout from '../components/Layout'
 import ComposeDialog from '../components/ComposeDialog'
+import WorkoutCompletionReview from '../components/WorkoutCompletionReview'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import { notifyInboxChanged } from '../hooks/useInboxCount'
@@ -48,6 +49,7 @@ function Bubble({ item, thread, today, onUnsend }) {
           {!item.rpe && !item.feel && <Chip>No rating</Chip>}
         </div>
         <div style={{ fontSize: 14, color: 'var(--mu2)', lineHeight: 1.5 }}>{item.note ? `"${item.note}"` : 'No note'}</div>
+        <WorkoutCompletionReview snapshot={item.completionSnapshot} />
       </div>
     )
   }
