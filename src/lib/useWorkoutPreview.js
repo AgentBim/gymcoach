@@ -1,45 +1,29 @@
-import { useState, useEffect } from 'react'
+import { useCallback } from 'react'
 import { supabase } from './supabase'
 import { hydrateWorkoutMedia } from './exerciseMedia'
+import { loadWorkoutPreview } from './athleteDataLoad'
+import { useCollectionLoad } from '../hooks/useCollectionLoad'
+import { useAuth } from '../hooks/useAuth'
 
-// Fetches a workout plus its main exercises and prehab list, read-only —
-// shared by the athlete portal's full-page preview and the coach-side
-// floating preview panel so there's one query shape for "what's in this
-// workout," not two.
-//
-// draftWorkout ({ name, exercises, prehab }, already joined to exercise rows)
-// is an unsaved program workout: it has no id yet, so it's returned as-is
-// with no fetch.
+const EMPTY = { workout: null, exercises: [], prehabExercises: [] }
+
+// The prescription queries succeed together. Failed refreshes keep the last
+// complete snapshot for reading, while ready prevents completion on error.
 export function useWorkoutPreview(workoutId, draftWorkout = null) {
-  const [workout, setWorkout] = useState(null)
-  const [exercises, setExercises] = useState([])
-  const [prehabExercises, setPrehabExercises] = useState([])
-  const [loading, setLoading] = useState(true)
+  const ownerId = useAuth()?.user?.id || 'anonymous'
   const fetchId = draftWorkout ? null : workoutId
-
-  useEffect(() => {
-    let cancelled = false
-    if (!fetchId) { setLoading(false); return }
-
-    setLoading(true)
-    Promise.all([
-      supabase.from('workouts').select('*').eq('id', fetchId).single(),
-      supabase.from('workout_exercises').select('*, exercises(*)').eq('workout_id', fetchId).order('position'),
-      supabase.from('workout_prehab').select('*, exercises(*)').eq('workout_id', fetchId).order('position'),
-    ]).then(async ([{ data: w }, { data: ex }, { data: pre }]) => {
-      const media = await hydrateWorkoutMedia(ex || [], pre || [])
-      if (cancelled) return
-      setWorkout(w)
-      setExercises(media.exercises)
-      setPrehabExercises(media.prehab)
-      setLoading(false)
-    })
-
-    return () => { cancelled = true }
-  }, [fetchId])
-
-  if (draftWorkout) {
-    return { workout: draftWorkout, exercises: draftWorkout.exercises, prehabExercises: draftWorkout.prehab, loading: false }
+  const load = useCallback(signal => loadWorkoutPreview(supabase, fetchId, hydrateWorkoutMedia, signal), [fetchId])
+  const result = useCollectionLoad(fetchId ? `workout:${ownerId}:${fetchId}` : null, load, EMPTY)
+  if (draftWorkout) return {
+    workout: draftWorkout, exercises: draftWorkout.exercises || [], prehabExercises: draftWorkout.prehab || [],
+    loading: false, refreshing: false, error: null, hasData: true, unavailable: false, ready: true, reload: result.reload,
   }
-  return { workout, exercises, prehabExercises, loading }
+  return {
+    ...result.data,
+    loading: !!fetchId && result.loading,
+    refreshing: result.refreshing, error: result.error, hasData: result.hasData,
+    unavailable: !fetchId || (result.hasData && !result.data.workout),
+    ready: result.hasData && !!result.data.workout && !result.error && !result.refreshing,
+    reload: result.reload,
+  }
 }

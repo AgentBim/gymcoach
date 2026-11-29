@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { supabase } from '../../lib/supabase'
 import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
+import { useRunDraft } from '../../hooks/useRunDraft'
+import { WorkoutLoadState } from '../../components/WorkoutSessionStatus'
 import { buildWeek } from '../../lib/athleteWeek'
 import { fmtLong, fmtShort, mondayOfStr, daysBetween } from '../../lib/dates'
 import { shiftDateStr } from '../../lib/streaks'
@@ -12,8 +13,10 @@ const minutesFor = w => Math.max(5, Math.round((w.exercises * 6) + (w.prehab * 3
 const stamp = iso => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
 
 function ExerciseList({ workoutId }) {
-  const { exercises, prehabExercises, loading } = useWorkoutPreview(workoutId)
-  if (loading) return <div style={{ fontSize: 13, color: 'var(--mu2)' }}>Loading…</div>
+  const preview = useWorkoutPreview(workoutId)
+  const { exercises, prehabExercises, loading } = preview
+  if (loading || preview.error || preview.unavailable) return <WorkoutLoadState {...preview} />
+  if (!exercises.length && !prehabExercises.length) return <WorkoutLoadState />
   const dose = x => `${x.sets} × ${x.reps || (x.duration_seconds ? x.duration_seconds + 's' : '–')}`
   return (
     <ol style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 14 }}>
@@ -23,13 +26,19 @@ function ExerciseList({ workoutId }) {
   )
 }
 
-export default function AthleteToday() {
+function StartWorkout({ workout, athleteId, date, optional = false }) {
   const navigate = useNavigate()
+  const draft = useRunDraft(athleteId, date, workout.id)
+  return <div>
+    <Button variant="primary" onClick={() => navigate(`/athlete/${draft.state.pendingSubmission ? 'finish' : 'run'}/${workout.id}?date=${date}`)} style={{ width: '100%', minHeight: 52, fontSize: 15 }}><Icon name="forward" size={18} />{draft.state.pendingSubmission ? 'Confirm saved submission' : draft.exists ? 'Resume workout' : optional ? 'Start optional workout' : 'Start workout'}</Button>
+    {draft.exists && <p style={{ color: 'var(--mu2)', fontSize: 12, lineHeight: 1.5, marginTop: 8 }}>Your unfinished workout is saved {draft.storageStatus === 'device' ? 'on this device' : 'in this tab'}. You can review your progress or start over inside.</p>}
+  </div>
+}
+
+export default function AthleteToday() {
   const p = useAthletePortal()
   const { athlete, today, program } = p
   const [open, setOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
 
   const plan = p.planFor(today)
   const logged = p.feedbackByDate.get(today)
@@ -54,16 +63,6 @@ export default function AthleteToday() {
   const week = buildWeek({ monday: mondayOfStr(today), athlete, program, cells: p.cells, overrides: p.overrides, feedbackByDate: p.feedbackByDate, today })
   const lastCoach = [...p.messages].reverse().find(m => m.sender !== 'athlete')
 
-  async function logOptional() {
-    setBusy(true); setError('')
-    const { error: e } = await supabase.rpc('submit_athlete_workout_feedback', {
-      p_workout_id: plan.workoutId, p_emoji_rating: null, p_rpe: null, p_notes: null, p_exercises_completed: 0, p_completed_date: today,
-    })
-    setBusy(false)
-    if (e) { setError(e.message); return }
-    p.refresh()
-  }
-
   const heading = (
     <div>
       <Label style={{ marginBottom: 4 }}>{fmtLong(today)}</Label>
@@ -85,6 +84,7 @@ export default function AthleteToday() {
             <span style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(199,228,92,.14)', color: 'var(--ac)', display: 'grid', placeItems: 'center' }}><Icon name="check" size={22} strokeWidth={2.4} /></span>
             <div><div style={{ fontSize: 16, fontWeight: 700 }}>{logged.workouts?.name || 'Workout'} logged</div><div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 2 }}>Your streak is {p.streak} days. Your coach sees this today.</div></div>
           </div>
+          <p style={{ fontSize: 13, color: 'var(--mu2)', lineHeight: 1.5, marginTop: 12 }}>Today's workout is logged. This app currently logs one workout per day.</p>
         </Card>
       )
     }
@@ -95,10 +95,7 @@ export default function AthleteToday() {
           <p style={{ fontSize: 13.5, color: 'var(--mu2)', margin: '6px 0 14px', lineHeight: 1.5 }}>You're not on a set program, so any completed workout keeps your streak going.</p>
           {p.assigned.length === 0
             ? <div style={{ padding: 18, textAlign: 'center', fontSize: 13.5, color: 'var(--mu2)', border: '1px solid var(--br)', borderRadius: 12 }}>No workouts assigned yet. Ask your coach.</div>
-            : <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>{p.assigned.map(w => (
-                <button key={w.id} type="button" onClick={() => navigate(`/athlete/run/${w.id}`)} style={{ minHeight: 56, padding: '10px 14px', textAlign: 'left', borderRadius: 12, border: '1px solid var(--br2)', background: 'transparent', color: 'var(--tx)', fontSize: 15, fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
-                  <span style={{ flex: 1 }}>{w.name}</span><Icon name="forward" size={18} style={{ color: 'var(--mu)' }} />
-                </button>))}</div>}
+            : <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>{p.assigned.map(w => <div key={w.id}><h3 style={{ fontSize: 16, marginBottom: 8 }}>{w.name}</h3><StartWorkout workout={w} athleteId={athlete.id} date={today} /></div>)}</div>}
         </Card>
       )
     }
@@ -111,12 +108,13 @@ export default function AthleteToday() {
           <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 13, color: 'var(--mu2)', margin: '8px 0 16px' }}>
             <span>{w.exercises} exercises</span>{w.prehab > 0 && <span>{w.prehab} prehab first</span>}<span>about {minutesFor(w)} min</span>
           </div>
-          <Button variant="primary" onClick={() => navigate(`/athlete/run/${w.id}`)} style={{ width: '100%', minHeight: 52, fontSize: 15 }}><Icon name="forward" size={18} />Start workout</Button>
+          <StartWorkout workout={w} athleteId={athlete.id} date={today} />
           <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} style={{ width: '100%', minHeight: 44, marginTop: 8, background: 'none', border: 'none', color: 'var(--mu2)', fontSize: 13.5, fontWeight: 600, cursor: 'pointer' }}>{open ? 'Hide exercises' : 'Preview exercises'}</button>
           {open && <ExerciseList workoutId={w.id} />}
         </Card>
       )
     }
+    if (plan.workoutId && !plan.workout) return <Card style={{ padding: 18 }}><h2 style={{ fontSize: 18 }}>Scheduled workout unavailable</h2><p style={{ color: 'var(--mu2)', fontSize: 14, lineHeight: 1.6, margin: '8px 0 12px' }}>Your schedule points to a workout that could not be found. Retry, or ask your coach to check the assignment.</p><Button onClick={p.refresh} disabled={p.refreshing}>Retry schedule</Button></Card>
     return null
   })()
 
@@ -124,9 +122,8 @@ export default function AthleteToday() {
     <Card style={{ padding: 18 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}><Label>Optional today</Label><Chip tone="accent">Counts toward streak</Chip></div>
       <h2 style={{ fontSize: 19, fontWeight: 700, margin: '8px 0 4px' }}>{plan.workout.name}</h2>
-      <p style={{ fontSize: 13.5, color: 'var(--mu2)', lineHeight: 1.5 }}>Skipping never breaks your streak.</p>
-      <Button onClick={logOptional} disabled={busy} style={{ marginTop: 12, width: '100%' }}>{busy ? 'Logging…' : 'Log it as done'}</Button>
-      {error && <p role="alert" style={{ fontSize: 12.5, color: '#E2695A', marginTop: 8 }}>{error}</p>}
+      <p style={{ fontSize: 13.5, color: 'var(--mu2)', lineHeight: 1.5, marginBottom: 12 }}>Skipping never breaks your streak. Track your sets and review before logging.</p>
+      <StartWorkout workout={plan.workout} athleteId={athlete.id} date={today} optional />
     </Card>
   )
 

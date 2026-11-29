@@ -10,6 +10,7 @@ import { feelOf } from '../lib/rosterStatus'
 import { mondayOfStr } from '../lib/dates'
 import ComposeDialog from '../components/ComposeDialog'
 import { templatesFor } from '../lib/templates'
+import { completionSummary } from '../lib/workoutCompletion'
 import { notifyInboxChanged } from '../hooks/useInboxCount'
 import { Avatar, Button, Card, Chip, Dot, DotLegend, EmptyState, Icon, Label, SearchBox, StatCard, UndoToast } from '../components/ui'
 
@@ -185,12 +186,14 @@ export default function Today() {
         const a = athleteById.get(f.athlete_id)
         if (!a) return null
         const feel = feelOf(f.emoji_rating)
+        const completion = completionSummary(f.completion_snapshot)
         return (
           <Link key={f.id} to={`/athletes/${a.id}`} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px', borderTop: '1px solid var(--br)' }}>
             <Avatar name={a.full_name} size={isMobile ? 40 : 36} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 14, fontWeight: 600 }}>{a.full_name} <span style={{ fontWeight: 400, color: 'var(--mu2)' }}>finished {f.workouts?.name || 'a workout'}</span></div>
-              {f.exercises_total > 0 && <div style={{ fontSize: 12.5, color: 'var(--mu2)', marginTop: 2 }}>{f.exercises_completed} of {f.exercises_total} exercises</div>}
+              {completion ? <div style={{ fontSize: 12.5, color: 'var(--mu2)', marginTop: 2 }}>{completion.completed}/{completion.total} sets{completion.remaining ? ' · Finished early' : ''}</div>
+                : f.exercises_total > 0 && <div style={{ fontSize: 12.5, color: 'var(--mu2)', marginTop: 2 }}>{f.exercises_completed} of {f.exercises_total} main exercises</div>}
             </div>
             {!isMobile && feel && <Chip tone={feel.tone}>{feel.label}</Chip>}
             {f.rpe && <Chip mono>RPE {f.rpe}</Chip>}
