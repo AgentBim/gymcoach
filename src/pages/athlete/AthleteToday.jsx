@@ -29,8 +29,9 @@ function ExerciseList({ workoutId }) {
 function StartWorkout({ workout, athleteId, date, optional = false }) {
   const navigate = useNavigate()
   const draft = useRunDraft(athleteId, date, workout.id)
+  const action = draft.state.pendingSubmission ? 'Confirm saved submission' : draft.exists ? 'Resume workout' : optional ? 'Start optional workout' : 'Start workout'
   return <div>
-    <Button variant="primary" onClick={() => navigate(`/athlete/${draft.state.pendingSubmission ? 'finish' : 'run'}/${workout.id}?date=${date}`)} style={{ width: '100%', minHeight: 52, fontSize: 15 }}><Icon name="forward" size={18} />{draft.state.pendingSubmission ? 'Confirm saved submission' : draft.exists ? 'Resume workout' : optional ? 'Start optional workout' : 'Start workout'}</Button>
+    <Button variant="primary" aria-label={`${action}: ${workout.name}`} onClick={() => navigate(`/athlete/${draft.state.pendingSubmission ? 'finish' : 'run'}/${workout.id}?date=${date}`)} style={{ width: '100%', minHeight: 52, fontSize: 15 }}><Icon name="forward" size={18} />{action}</Button>
     {draft.exists && <p style={{ color: 'var(--mu2)', fontSize: 12, lineHeight: 1.5, marginTop: 8 }}>Your unfinished workout is saved {draft.storageStatus === 'device' ? 'on this device' : 'in this tab'}. You can review your progress or start over inside.</p>}
   </div>
 }
@@ -73,8 +74,15 @@ export default function AthleteToday() {
     </div>
   )
 
-  // Free day: no program, nothing scheduled, so pick from what the coach assigned.
+  const hasScheduledSession = !logged && !!plan.workout && (plan.kind === 'due' || plan.kind === 'optional')
+  const assigned = [...new Map(p.assigned.map(workout => [workout.id, workout])).values()]
+    .filter(workout => !hasScheduledSession || workout.id !== plan.workout.id)
   const freeChoice = !logged && plan.kind === 'due' && !plan.workoutId
+  const assignedHint = logged
+    ? 'You already logged a workout today. You can log another on a different day.'
+    : hasScheduledSession
+      ? 'These are separate from your schedule. You can log only one workout today, so choose which one to send to your coach.'
+      : 'Choose a workout assigned by your coach. You can log one workout per day.'
 
   const main = (() => {
     if (logged) {
@@ -85,17 +93,6 @@ export default function AthleteToday() {
             <div><div style={{ fontSize: 16, fontWeight: 700 }}>{logged.workouts?.name || 'Workout'} logged</div><div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 2 }}>Your streak is {p.streak} days. Your coach sees this today.</div></div>
           </div>
           <p style={{ fontSize: 13, color: 'var(--mu2)', lineHeight: 1.5, marginTop: 12 }}>Today's workout is logged. This app currently logs one workout per day.</p>
-        </Card>
-      )
-    }
-    if (freeChoice) {
-      return (
-        <Card style={{ padding: 18 }}>
-          <h2 style={{ fontSize: 17, fontWeight: 700 }}>What are you logging today?</h2>
-          <p style={{ fontSize: 13.5, color: 'var(--mu2)', margin: '6px 0 14px', lineHeight: 1.5 }}>You're not on a set program, so any completed workout keeps your streak going.</p>
-          {p.assigned.length === 0
-            ? <div style={{ padding: 18, textAlign: 'center', fontSize: 13.5, color: 'var(--mu2)', border: '1px solid var(--br)', borderRadius: 12 }}>No workouts assigned yet. Ask your coach.</div>
-            : <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>{p.assigned.map(w => <div key={w.id}><h3 style={{ fontSize: 16, marginBottom: 8 }}>{w.name}</h3><StartWorkout workout={w} athleteId={athlete.id} date={today} /></div>)}</div>}
         </Card>
       )
     }
@@ -127,6 +124,20 @@ export default function AthleteToday() {
     </Card>
   )
 
+  const assignedCard = (assigned.length > 0 || freeChoice) && (
+    <section aria-labelledby="assigned-workouts-title">
+      <Card style={{ padding: 18 }}>
+        <h2 id="assigned-workouts-title" style={{ fontSize: 17, fontWeight: 700 }}>Assigned workouts</h2>
+        <p style={{ fontSize: 13.5, color: 'var(--mu2)', margin: '6px 0 14px', lineHeight: 1.5 }}>
+          {assignedHint}
+        </p>
+        {assigned.length === 0
+          ? <div style={{ padding: 18, textAlign: 'center', fontSize: 13.5, color: 'var(--mu2)', border: '1px solid var(--br)', borderRadius: 12 }}>No workouts assigned yet. Ask your coach.</div>
+          : <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>{assigned.map(w => <div key={w.id}><h3 style={{ fontSize: 16, marginBottom: 8 }}>{w.name}</h3>{!logged && <StartWorkout workout={w} athleteId={athlete.id} date={today} />}</div>)}</div>}
+      </Card>
+    </section>
+  )
+
   const nextCard = (!logged && plan.kind !== 'due') || logged ? next && (
     <Card style={{ padding: 18 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between' }}><Label>Next up · {fmtShort(next.date)}</Label><span style={{ fontSize: 12, color: 'var(--mu2)' }}>{daysBetween(today, next.date) === 1 ? 'Tomorrow' : `In ${daysBetween(today, next.date)} days`}</span></div>
@@ -155,6 +166,7 @@ export default function AthleteToday() {
       {heading}
       {main}
       {optional}
+      {assignedCard}
       {nextCard}
       {coachCard}
       <Card style={{ padding: 18 }}>

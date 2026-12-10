@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import { useIsMobile } from '../hooks/useIsMobile'
@@ -61,10 +61,21 @@ function Stepper({ label, value, onDown, onUp, unit, suffix = '' }) {
   )
 }
 
+// A successful creation promotes the URL without remounting the editor, so
+// edits made while the request was in flight stay in this same draft.
+export function WorkoutBuilderRoute() {
+  const { id } = useParams()
+  const { user } = useAuth()
+  const location = useLocation()
+  const creationKey = id ? location.state?.workoutCreationKey : location.key
+  return <WorkoutBuilder key={`${user?.id}:${creationKey ? 'creation:' + creationKey : 'edit:' + id}`} />
+}
+
 export default function WorkoutBuilder() {
   const { id } = useParams()
   const { user } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   const isMobile = useIsMobile(1279)
   const [params] = useSearchParams()
   const isPhone = useIsMobile()
@@ -94,6 +105,11 @@ export default function WorkoutBuilder() {
   const [snapshot, setSnapshot] = useState(null)
   const [toast, setToast] = useState('')
   const revision = useRef(0)
+  const promotedId = useRef(null)
+  const loadId = id === promotedId.current ? null : id
+  const allowPromotion = useCallback(({ nextLocation, historyAction }) => !id && promotedId.current &&
+    historyAction === 'REPLACE' && nextLocation.pathname === `/plan/workouts/${promotedId.current}/edit` &&
+    nextLocation.state?.workoutCreationKey === location.key, [id, location.key])
 
   const loadExercises = useCallback(async signal => {
     const { data, error } = await supabase.from('exercises').select('*')
@@ -105,10 +121,10 @@ export default function WorkoutBuilder() {
   const exerciseLoad = useCollectionLoad(user.id, loadExercises, EMPTY_EXERCISES)
   const allExercises = exerciseLoad.data
   const loadWorkout = useCallback(async signal => {
-    if (!id) return null
+    if (!loadId) return null
     const { data, error } = await supabase.from('workouts')
       .select('*, workout_exercises(*, exercises(*)), workout_prehab(*, exercises(*))')
-      .eq('id', id).single().abortSignal(signal)
+      .eq('id', loadId).single().abortSignal(signal)
     if (error) throw error
     if (!data) throw new Error('Workout unavailable')
     const hydrated = await hydrateExerciseMedia([...(data.workout_exercises || []), ...(data.workout_prehab || [])].map(r => r.exercises).filter(Boolean))
@@ -117,8 +133,8 @@ export default function WorkoutBuilder() {
       .filter(r => r.exercises)
       .map(r => ({ exercise: byId.get(r.exercises.id) || r.exercises, sets: r.sets, reps: r.reps || '', duration_seconds: r.duration_seconds || '', rest_seconds: r.rest_seconds }))
     return { ...data, main: conv(data.workout_exercises), prehab: conv(data.workout_prehab) }
-  }, [id])
-  const workoutLoad = useCollectionLoad(user.id + ':' + (id || 'new'), loadWorkout, null)
+  }, [loadId])
+  const workoutLoad = useCollectionLoad(user.id + ':' + (loadId || 'new'), loadWorkout, null)
   useEffect(() => {
     if (!workoutLoad.hasData || initialized.current) return
     initialized.current = true
@@ -211,6 +227,10 @@ export default function WorkoutBuilder() {
       const unchanged = savingRevision === revision.current
       setSaved(unchanged); setDirty(!unchanged)
       setToast(unchanged ? `Saved ${name.trim()} · ${selected.length} exercises` : 'Saved earlier changes. Save again to keep your latest edits.')
+      if (!workoutId) {
+        promotedId.current = data
+        navigate(`/plan/workouts/${data}/edit`, { replace: true, state: { workoutCreationKey: location.key } })
+      }
     } catch { setError('Could not save the workout. Please try again.') } finally { setSaving(false) }
   }
 
@@ -379,7 +399,7 @@ export default function WorkoutBuilder() {
 
   return (
     <Layout>
-      <UnsavedChanges dirty={dirty} saving={saving} />
+      <UnsavedChanges dirty={dirty} saving={saving} allowNavigation={allowPromotion} />
       <PlanTabs />
       <div style={{ padding: isMobile ? '14px 16px 120px' : '24px 36px 36px', display: 'flex', flexDirection: 'column', gap: isMobile ? 12 : 16 }}>
         <header style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

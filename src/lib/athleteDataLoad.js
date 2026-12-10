@@ -48,7 +48,7 @@ export async function loadAthletePortal(client, athlete, signal) {
     programId ? client.from('program_days').select(`week_number, day_of_week, day_type, workout_id, notes, workouts(${META})`).eq('program_id', programId).abortSignal(signal) : { data: [] },
     client.from('athlete_day_overrides').select(`date, day_type, workout_id, notes, workouts(${META})`).eq('athlete_id', athlete.id).abortSignal(signal),
     client.from('workout_feedback').select('id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, completion_snapshot, submission_id, workouts(id, name)').eq('athlete_id', athlete.id).order('submitted_at', { ascending: false }).abortSignal(signal),
-    client.from('workout_assignments').select(`workouts(${META})`).eq('athlete_id', athlete.id).is('revoked_at', null).abortSignal(signal),
+    client.from('workout_assignments').select(`workouts(${META})`).eq('athlete_id', athlete.id).is('revoked_at', null).gt('expires_at', new Date().toISOString()).abortSignal(signal),
     client.from('messages').select('id, sender, kind, body, request_id, created_at').eq('athlete_id', athlete.id).order('created_at').abortSignal(signal),
     client.from('thread_state').select('athlete_read_at').eq('athlete_id', athlete.id).maybeSingle().abortSignal(signal),
     client.from('schedule_requests').select('id, from_date, to_date, status, note, created_at').eq('athlete_id', athlete.id).order('created_at').abortSignal(signal),

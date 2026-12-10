@@ -3,6 +3,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
+import { runItems, runPrescriptionSignature, runTotals } from '../src/lib/runState.js'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const db = new PGlite()
@@ -48,6 +49,34 @@ try {
     await db.exec(await readFile(path.join(repo, 'supabase/migrations', guard), 'utf8'))
     assert.equal(await scalar("select count(*)::int from pg_proc where proname in ('submit_athlete_workout_feedback','submit_athlete_workout_feedback_v2')"), 2)
     assert.equal(await scalar("select prosecdef from pg_proc where proname='submit_athlete_workout_feedback_v2'"), false)
+  })
+  const mainPrescription = [{ exercise_id: exercise, position: '0', sets: 3, reps: 10, duration_seconds: '', rest_seconds: 30 }]
+  const prehabPrescription = [{ exercise_id: warmup, position: 0, sets: 1, reps: 6, duration_seconds: null, rest_seconds: 20 }]
+  const save = (name, isAi, main = mainPrescription, prehab = prehabPrescription) => scalar(
+    'select public.save_workout($1::uuid,$2,$3,$4::jsonb,$5::jsonb)',
+    [workout, name, isAi, JSON.stringify(main), JSON.stringify(prehab)])
+  async function savedItems() {
+    const sql = table => query(`select id, exercise_id, sets, reps, duration_seconds, rest_seconds from public.${table} where workout_id=$1 order by position`, [workout])
+    return runItems(await sql('workout_exercises'), await sql('workout_prehab'))
+  }
+  await check('renaming or changing workout metadata keeps in-progress set tracking and submission valid', async () => {
+    const migrations = path.join(repo, 'supabase/migrations')
+    await db.exec(await readFile(path.join(migrations, '0015_workout_save_rpcs.sql'), 'utf8'))
+    const preserve = (await readdir(migrations)).find(name => name.endsWith('_preserve_unchanged_workout_rows.sql'))
+    await db.exec(await readFile(path.join(migrations, preserve), 'utf8'))
+    await asRole('authenticated', coach)
+    const before = await savedItems()
+    const draft = { ['p' + preRow]: 1, ['e' + mainRow]: 2 }
+    assert.equal(await save('Renamed during training', true), workout)
+    assert.equal(await scalar('select name from public.workouts where id=$1', [workout]), 'Renamed during training')
+    assert.equal(await scalar('select is_ai_generated from public.workouts where id=$1', [workout]), true)
+    const after = await savedItems()
+    assert.equal(runPrescriptionSignature(after), runPrescriptionSignature(before))
+    assert.deepEqual(after.map(row => row.rowId), [preRow, mainRow])
+    assert.equal(runTotals(after, draft).doneSets, 3)
+
+    // The next check submits the paused workout's original ordered row IDs.
+    assert.equal(await save('Original workout', false), workout)
   })
   await check('anonymous, unlinked coach and unrelated athlete cannot submit or access another workout', async () => {
     await asRole('anon')
@@ -164,6 +193,17 @@ try {
     const legacyId = await scalar('select public.submit_athlete_workout_feedback($1::uuid,p_exercises_completed=>1)', [workout])
     const legacy = (await query('select exercises_completed,completion_snapshot,submission_id from public.workout_feedback where id=$1', [legacyId]))[0]
     assert.deepEqual(legacy, { exercises_completed: 1, completion_snapshot: null, submission_id: null })
+  })
+  await check('a real assignment prescription change retains the existing restart behavior', async () => {
+    await asRole('authenticated', coach)
+    const before = await savedItems()
+    assert.equal(await save('Revised session', false, [{ ...mainPrescription[0], sets: 4 }]), workout)
+    const after = await savedItems()
+    assert.notEqual(runPrescriptionSignature(after), runPrescriptionSignature(before))
+    assert.equal(after.find(row => row.group === 'Main').sets, 4)
+    await asRole('authenticated', user)
+    await denied(() => send(completion, id(27)), /prescription changed/)
+    assert.equal(await send(completion, submission), feedbackId)
   })
   console.log(`Verified ${checks} completion contract checks with real Postgres execution and RLS.`)
 } finally {
