@@ -12,7 +12,7 @@ import ResetPassword from './pages/ResetPassword'
 import Today from './pages/Today'
 import Library from './pages/Library'
 import Workouts from './pages/Workouts'
-import WorkoutBuilder from './pages/WorkoutBuilder'
+import { WorkoutBuilderRoute } from './pages/WorkoutBuilder'
 import AthleteView from './pages/AthleteView'
 import Athletes from './pages/Athletes'
 import AthleteForm from './pages/AthleteForm'
@@ -39,12 +39,6 @@ function Redirect({ to }) {
 }
 
 const guard = el => <ProtectedRoute>{el}</ProtectedRoute>
-
-function WorkoutBuilderRoute() {
-  const { id } = useParams()
-  const { user } = useAuth()
-  return <WorkoutBuilder key={`${user?.id}:${id || 'new'}`} />
-}
 
 function CustomExerciseRoute() {
   const { id } = useParams()

@@ -12,7 +12,7 @@ vi.mock('../../lib/exerciseMedia', () => ({ hydrateExerciseMedia: async rows => 
 vi.mock('../../components/ExerciseMedia', () => ({ default: () => null }))
 vi.mock('../../components/AIGeneratorModal', () => ({ default: () => null }))
 vi.mock('../../components/Layout', () => ({ default: ({ children }) => <main>{children}</main> }))
-import WorkoutBuilder from '../WorkoutBuilder'
+import { WorkoutBuilderRoute } from '../WorkoutBuilder'
 
 const strength = { id: 'bridge', name: 'Glute Bridge', category: 'strength', muscle_group: 'Legs', default_sets: 3, default_reps: 10, default_rest_seconds: 30 }
 const prehab = { ...strength, id: 'cat', name: 'Cat Cow', category: 'prehab' }
@@ -21,7 +21,7 @@ const settle = async () => { await act(async () => { await new Promise(resolve =
 const button = name => [...document.querySelectorAll('button')].find(el => el.textContent === name || el.getAttribute('aria-label') === name)
 async function click(el) { expect(el).toBeTruthy(); await act(async () => el.click()); await settle() }
 async function mount(path) {
-  router = createMemoryRouter([{ path: '/plan/workouts/new', element: <WorkoutBuilder /> }, { path: '/plan/workouts/:id/edit', element: <WorkoutBuilder /> }, { path: '/plan/workouts', element: <p>Workout list</p> }], { initialEntries: [path] })
+  router = createMemoryRouter([{ path: '/plan/workouts/new', element: <WorkoutBuilderRoute /> }, { path: '/plan/workouts/:id/edit', element: <WorkoutBuilderRoute /> }, { path: '/plan/workouts', element: <p>Workout list</p> }], { initialEntries: [path] })
   await act(async () => root.render(<React.StrictMode><RouterProvider router={router} /></React.StrictMode>))
   await settle()
 }
@@ -82,6 +82,27 @@ describe('workout handoff and navigation protection', () => {
     expect(document.body.textContent).toContain('Couldn’t load workout')
     expect(document.querySelector('input[aria-label="Workout name"]')).toBeNull()
   })
+  it('opens the saved edit URL after creation and reloads the persisted workout from that URL', async () => {
+    await mount('/plan/workouts/new?exercise=bridge')
+    await act(async () => Simulate.change(document.querySelector('input[aria-label="Workout name"]'), { target: { value: 'Saved session' } }))
+    await click(button('Save workout'))
+    expect(router.state.location.pathname).toBe('/plan/workouts/saved-workout/edit')
+    expect(router.state.location.search).toBe('')
+    expect(router.state.historyAction).toBe('REPLACE')
+    expect(document.body.textContent).toContain('Saved to your workouts')
+    expect(api.rpc.mock.calls).toHaveLength(1)
+    await act(async () => root.unmount())
+    router.dispose()
+    root = createRoot(host)
+    existing = { id: 'saved-workout', name: 'Saved session', workout_exercises: [{ exercises: strength, sets: 3, reps: 10, rest_seconds: 30, position: 0 }], workout_prehab: [] }
+    await mount('/plan/workouts/saved-workout/edit')
+    expect(document.querySelector('input[aria-label="Workout name"]').value).toBe('Saved session')
+    expect(document.body.textContent).toContain('1 exercises · 0 prehab')
+    expect(api.rpc.mock.calls).toHaveLength(1)
+    await act(async () => router.navigate('/plan/workouts/new')); await settle()
+    expect(document.querySelector('input[aria-label="Workout name"]').value).toBe('')
+    expect(document.body.textContent).toContain('0 exercises · 0 prehab')
+  })
   it('keeps edits made during a save dirty and preserves a zero rest interval', async () => {
     exerciseRows = [{ ...strength, default_rest_seconds: 0 }]
     await mount('/plan/workouts/new?exercise=bridge')
@@ -93,8 +114,15 @@ describe('workout handoff and navigation protection', () => {
     await act(async () => Simulate.change(input, { target: { value: 'Newer edits' } }))
     await act(async () => finish({ data: 'saved-workout' })); await settle()
     expect(api.rpc.mock.calls[0][1].p_exercises[0].rest_seconds).toBe(0)
+    expect(router.state.location.pathname).toBe('/plan/workouts/saved-workout/edit')
+    expect(document.querySelector('input[aria-label="Workout name"]').value).toBe('Newer edits')
     expect(document.body.textContent).toContain('Save again to keep your latest edits')
     await click(button('Cancel'))
     expect(document.querySelector('dialog')?.textContent).toContain('Leave without saving?')
+    await click(button('Keep editing'))
+    await click(button('Save workout'))
+    expect(api.rpc.mock.calls[1][1]).toMatchObject({ p_workout_id: 'saved-workout', p_name: 'Newer edits' })
+    expect(router.state.location.pathname).toBe('/plan/workouts/saved-workout/edit')
+    expect(document.body.textContent).toContain('Saved to your workouts')
   })
 })

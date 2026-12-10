@@ -2,8 +2,8 @@ import { useCallback, useEffect } from 'react'
 import { useBlocker } from 'react-router-dom'
 import { Button, Dialog } from './ui'
 
-export default function UnsavedChanges({ dirty, saving = false, noun = 'workout' }) {
-  const blocker = useBlocker(useCallback(() => dirty || saving, [dirty, saving]))
+export default function UnsavedChanges({ dirty, saving = false, noun = 'workout', allowNavigation }) {
+  const blocker = useBlocker(useCallback(transition => (dirty || saving) && !allowNavigation?.(transition), [dirty, saving, allowNavigation]))
   useEffect(() => {
     if (!dirty && !saving && blocker.state === 'blocked') blocker.proceed()
   }, [dirty, saving, blocker])

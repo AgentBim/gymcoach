@@ -14,7 +14,7 @@ function clientFor(results) {
     const info = { name }
     requests.push(info)
     const query = {
-      select() { return query }, eq() { return query }, order() { return query }, is() { return query }, maybeSingle() { return query },
+      select() { return query }, eq() { return query }, order() { return query }, is() { return query }, gt(field, value) { info.gt = [field, value]; return query }, maybeSingle() { return query },
       abortSignal(signal) { info.signal = signal; return query },
       then(resolve, reject) { return Promise.resolve(results[name]).then(resolve, reject) },
     }
@@ -89,6 +89,13 @@ describe('atomic athlete portal snapshots', () => {
     expect(await loadAthletePortal(client, athlete, signal)).toMatchObject({ program: { id: 'program' }, days: [], feedback: [], thread: null })
     expect(client.requests).toHaveLength(9)
     expect(client.requests.every(q => q.signal === signal)).toBe(true)
+  })
+  it('requests only assignments that have not expired', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-29T12:00:00Z'))
+    const client = clientFor(portalResults())
+    await loadAthletePortal(client, athlete)
+    expect(client.requests.find(request => request.name === 'workout_assignments').gt).toEqual(['expires_at', '2026-11-29T12:00:00.000Z'])
   })
   it('does not invent an unassigned state when an active program is inaccessible', async () => {
     const results = portalResults(); results.programs.data = null

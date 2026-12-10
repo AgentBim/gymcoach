@@ -59,7 +59,7 @@ async function mount(screen = 'run') {
     { path: '/athlete/run/:workoutId', element: <AthleteRun /> },
     { path: '/athlete/finish/:workoutId', element: <AthleteFinish /> },
     { path: '/athlete/coach', element: <p>Coach inbox</p> },
-  ], { initialEntries: [`/athlete/${screen}/${workoutId}?date=${date}`], future: { v7_relativeSplatPath: true } })
+  ], { initialEntries: [screen === 'today' ? '/athlete' : `/athlete/${screen}/${workoutId}?date=${date}`], future: { v7_relativeSplatPath: true } })
   await act(async () => root.render(<RouterProvider router={router} future={{ v7_startTransition: true }} />))
   await settle()
 }
@@ -106,6 +106,17 @@ describe('athlete set tracking and keyboard flow', () => {
     expect(document.activeElement).toBe(button('Finish workout'))
     expect(document.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('6')
     expect(document.querySelector('[role="progressbar"]').getAttribute('aria-valuemax')).toBe('6')
+  })
+  it('resumes recorded sets after a title-only update with unchanged prescription IDs', async () => {
+    seed({ pp1: 1, em1: 2 })
+    api.preview = { ...api.preview, workout: { ...api.preview.workout, name: 'Renamed athlete session' } }
+    await mount()
+    expect(document.querySelector('h1').textContent).toBe('Renamed athlete session')
+    expect(document.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('3')
+    expect(setButton('Glute Bridge', 3).disabled).toBe(false)
+    expect(document.body.textContent).not.toContain('Your coach changed this workout')
+    await click(setButton('Glute Bridge', 3))
+    expect(readRun(...owner).done.em1).toBe(3)
   })
   it('clears an existing rest when the next completed set has zero rest', async () => {
     await mount(); await click(setButton('Warm Up', 1)); await click(setButton('Glute Bridge', 1))
@@ -258,5 +269,48 @@ describe('athlete workout review and delivery', () => {
     expect(sendButton().disabled).toBe(true)
     expect(readRun(...owner).prescriptionSignature).toBe(originalSignature)
     await click(sendButton()); expect(api.rpc).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('standalone workouts alongside the training schedule', () => {
+  const standalone = { id: 'standalone', name: 'Standalone assignment', exercises: 2, prehab: 1 }
+  function useSchedule(kind, logged = false) {
+    const scheduled = api.portal.assigned[0]
+    const onSchedule = kind === 'due' ? scheduled : null
+    const plan = { kind, workoutId: onSchedule?.id || null, workout: onSchedule }
+    api.portal = {
+      ...api.portal,
+      program: { id: 'program', name: 'Training plan', duration_weeks: 1 },
+      athlete: { ...api.portal.athlete, program_started_on: date },
+      assigned: onSchedule ? [scheduled, standalone] : [standalone],
+      planFor: day => day === date ? plan : { kind: 'rest', workout: null, workoutId: null },
+      feedbackByDate: logged ? new Map([[date, { workouts: scheduled }]]) : new Map(),
+    }
+    return scheduled
+  }
+  const assignedSection = () => document.querySelector('section[aria-labelledby="assigned-workouts-title"]')
+  it.each(['due', 'rest'])('shows a separate launchable assignment on a program %s day', async kind => {
+    const scheduled = useSchedule(kind)
+    await mount('today')
+    const section = assignedSection()
+    expect(section.textContent).toContain(standalone.name)
+    expect(section.textContent).not.toContain(scheduled.name)
+    const buttons = [...document.querySelectorAll('button')].filter(el => el.textContent === 'Start workout')
+    expect(buttons).toHaveLength(kind === 'due' ? 2 : 1)
+    expect(document.body.textContent).toContain(kind === 'due' ? scheduled.name : 'Rest day')
+    if (kind === 'due') expect(section.textContent).toContain('You can log only one workout today')
+    await click(section.querySelector('button'))
+    expect(router.state.location.pathname).toBe('/athlete/run/standalone')
+    expect(router.state.location.search).toBe('?date=' + date)
+  })
+  it('lists assignments but never offers a second start after any workout is logged', async () => {
+    useSchedule('due', true)
+    await mount('today')
+    const section = assignedSection()
+    expect(section.textContent).toContain(standalone.name)
+    expect(section.textContent).toContain('You already logged a workout today')
+    expect(section.querySelector('button')).toBeNull()
+    expect(button('Start workout')).toBeUndefined()
   })
 })

@@ -35,7 +35,7 @@ beforeEach(() => {
   }
   const request = table => {
     const response = results[table]
-    const query = { select: () => query, eq: () => query, order: () => query, is: () => query, maybeSingle: () => query,
+    const query = { select: () => query, eq: () => query, order: () => query, is: () => query, gt: () => query, maybeSingle: () => query,
       abortSignal: signal => { signals.push(signal); return query }, then: (resolve, reject) => Promise.resolve(response).then(resolve, reject) }
     return query
   }
