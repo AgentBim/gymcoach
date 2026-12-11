@@ -11,6 +11,7 @@ import UnsavedChanges from '../components/UnsavedChanges'
 import { CollectionSkeleton, CollectionStatus } from '../components/CollectionLoading'
 import { useCollectionLoad } from '../hooks/useCollectionLoad'
 import AIGeneratorModal from '../components/AIGeneratorModal'
+import GenerateWorkoutDialog from '../components/GenerateWorkoutDialog'
 import { MUSCLE_COLORS } from '../lib/theme'
 import { Button, Card, Chip, Dialog, EmptyState, Icon, Label, Pill, PillRow, SearchBox, UndoToast } from '../components/ui'
 
@@ -100,6 +101,8 @@ export default function WorkoutBuilder() {
   const [error, setError] = useState('')
   const [fillOpen, setFillOpen] = useState(false)
   const [showAI, setShowAI] = useState(false)
+  const [showGenerator, setShowGenerator] = useState(false)
+  const fillTrigger = useRef(null)
   const [libOpen, setLibOpen] = useState(false)
   const [expanded, setExpanded] = useState(null)
   const [snapshot, setSnapshot] = useState(null)
@@ -164,6 +167,7 @@ export default function WorkoutBuilder() {
 
   const inMain = useMemo(() => new Set(selected.map(s => s.exercise.id)), [selected])
   const inPrehab = useMemo(() => new Set(prehab.map(s => s.exercise.id)), [prehab])
+  const inWorkout = useMemo(() => new Set([...inMain, ...inPrehab]), [inMain, inPrehab])
   const q = query.trim().toLowerCase()
   const library = allExercises.filter(e =>
     (tab === 'strength' ? catOf(e) === 'strength' : catOf(e) === 'prehab') &&
@@ -198,6 +202,14 @@ export default function WorkoutBuilder() {
     const picks = randomPick(allExercises)
     touch(() => setSelected(picks.map(toItem)))
     setToast(`Randomized ${picks.length} exercises.`)
+  }
+  function addGenerated(picks) {
+    const added = picks.filter(ex => !inWorkout.has(ex.id))
+    setShowGenerator(false)
+    if (!added.length) return
+    setSnapshot(null)
+    touch(() => setSelected(items => [...items, ...added.filter(ex => !items.some(it => it.exercise.id === ex.id)).map(toItem)]))
+    setToast('Added ' + added.length + ' exercise' + (added.length === 1 ? '' : 's') + '. Save the workout to keep your changes.')
   }
   function onAI({ name: aiName, exercises, prehab: aiPrehab }) {
     setSnapshot({ selected, prehab })
@@ -362,13 +374,14 @@ export default function WorkoutBuilder() {
   )
 
   const quickFill = (
-    <div style={{ position: 'relative' }}>
+    <div ref={fillTrigger} style={{ position: 'relative' }}>
       <Button onClick={() => setFillOpen(o => !o)} aria-haspopup="menu" aria-expanded={fillOpen} aria-label="Quick fill" disabled={!exerciseLoad.hasData} icon="tools">{isMobile ? '' : 'Quick fill'}</Button>
       {fillOpen && (
         <>
           <div onClick={() => setFillOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 40 }} />
           <div role="menu" aria-label="Quick fill" style={{ position: 'absolute', right: 0, top: 42, width: 290, zIndex: 41, background: 'var(--s2)', border: '1px solid var(--br2)', borderRadius: 10, padding: 4, boxShadow: '0 12px 32px rgba(0,0,0,.45)' }}>
-            {[['Generate with AI', 'Describe the session, it picks from your library', () => { setFillOpen(false); setShowAI(true) }],
+            {[['Generate by body part', 'Pick body parts and the exercise count', () => { fillTrigger.current?.querySelector('button')?.focus(); setFillOpen(false); setShowGenerator(true) }],
+              ['Generate with AI', 'Describe the session, it picks from your library', () => { setFillOpen(false); setShowAI(true) }],
               ['Randomize', '6 exercises, balanced across muscle groups', randomize]].map(([t, sub, fn]) => (
               <button key={t} type="button" role="menuitem" onClick={fn} style={{ width: '100%', textAlign: 'left', padding: '10px 12px', border: 'none', borderRadius: 8, background: 'transparent', color: 'var(--tx)', cursor: 'pointer' }}>
                 <span style={{ display: 'block', fontSize: 14, fontWeight: 600 }}>{t}</span><span style={{ display: 'block', fontSize: 12, color: 'var(--mu2)', marginTop: 2 }}>{sub}</span>
@@ -436,7 +449,7 @@ export default function WorkoutBuilder() {
       </div>
 
       {isMobile && (
-        <div style={{ position: 'fixed', left: isPhone ? 0 : 220, right: 0, bottom: 0, zIndex: 90, display: 'flex', gap: 10, padding: '10px 16px calc(10px + env(safe-area-inset-bottom))', background: 'var(--s1)', borderTop: '1px solid var(--br)' }}>
+        <div style={{ position: 'fixed', left: isPhone ? 0 : 220, right: 0, bottom: isPhone ? 'calc(65px + env(safe-area-inset-bottom))' : 0, zIndex: 90, display: 'flex', gap: 10, padding: '10px 16px', background: 'var(--s1)', borderTop: '1px solid var(--br)' }}>
           <Button onClick={() => navigate(backTo)} style={{ flex: 1 }}>Cancel</Button>
           <Button variant="primary" onClick={save} disabled={!ready || saving} style={{ flex: 2 }}>{saving ? 'Saving…' : 'Save workout'}</Button>
         </div>
@@ -448,8 +461,9 @@ export default function WorkoutBuilder() {
         </Dialog>
       )}
 
+      {showGenerator && <GenerateWorkoutDialog pool={allExercises} existingIds={inWorkout} onClose={() => setShowGenerator(false)} onAdd={addGenerated} />}
       {showAI && <AIGeneratorModal allExercises={allExercises} onClose={() => setShowAI(false)} onResult={onAI} />}
-      {toast && <UndoToast message={toast} onUndo={snapshot ? undo : undefined} onClose={() => { setToast(''); setSnapshot(null) }} />}
+      {toast && <UndoToast bottomOffset={isPhone ? 'calc(135px + env(safe-area-inset-bottom))' : isMobile ? '76px' : undefined} message={toast} onUndo={snapshot ? undo : undefined} onClose={() => { setToast(''); setSnapshot(null) }} />}
     </Layout>
   )
 }
