@@ -203,7 +203,7 @@ export function Dialog({ title, subtitle, onClose, children, footer, width = 480
 }
 
 // Light toast with an optional Undo, as in the mockup's destructive actions.
-export function UndoToast({ message, onUndo, onClose, ms = 6000 }) {
+export function UndoToast({ message, onUndo, onClose, ms = 6000, bottomOffset }) {
   const isMobile = useIsMobile()
   useEffect(() => {
     const t = setTimeout(onClose, ms)
@@ -211,7 +211,7 @@ export function UndoToast({ message, onUndo, onClose, ms = 6000 }) {
   }, [message])
   return (
     <div role="status"
-      style={{ position: 'fixed', bottom: isMobile ? 'calc(76px + env(safe-area-inset-bottom))' : 24, left: isMobile ? 16 : '50%', right: isMobile ? 16 : 'auto', transform: isMobile ? 'none' : 'translateX(-50%)',
+      style={{ position: 'fixed', bottom: bottomOffset ?? (isMobile ? 'calc(76px + env(safe-area-inset-bottom))' : 24), left: isMobile ? 16 : '50%', right: isMobile ? 16 : 'auto', transform: isMobile ? 'none' : 'translateX(-50%)',
         zIndex: 450, display: 'flex', alignItems: 'center', gap: 10, padding: '8px 8px 8px 14px', borderRadius: 12, background: 'var(--s2)', border: '1px solid var(--ac)', fontSize: 13, fontWeight: 600, maxWidth: isMobile ? 'none' : 480 }}>
       <span style={{ flex: 1 }}>{message}</span>
       {onUndo && <button type="button" onClick={onUndo} style={{ minHeight: 40, padding: '0 12px', background: 'none', border: 'none', color: 'var(--ac)', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Undo</button>}

@@ -126,3 +126,61 @@ describe('workout handoff and navigation protection', () => {
     expect(document.body.textContent).toContain('Saved to your workouts')
   })
 })
+
+describe('standalone workout generation', () => {
+  const step = { ...strength, id: 'step', name: 'Low step-up', default_sets: 4, default_reps: 8, default_rest_seconds: 0 }
+  const squat = { ...strength, id: 'squat', name: 'High box squat' }
+  const row = { ...strength, id: 'row', name: 'Band row', muscle_group: 'Back' }
+
+  async function openGenerator() {
+    await click(button('Quick fill'))
+    await click([...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.startsWith('Generate by body part')))
+    return document.querySelector('dialog[open]')
+  }
+
+  it('previews a shortfall, allows deselection, appends to the draft, and writes only on explicit Save', async () => {
+    exerciseRows = [strength, step, step, squat, row, prehab]
+    existing = { id: 'existing', name: 'Existing draft', workout_exercises: [{ exercises: strength, sets: 5, reps: 12, rest_seconds: 45, position: 0 }], workout_prehab: [{ exercises: prehab, sets: 1, reps: 3, rest_seconds: 10, position: 0 }] }
+    await mount('/plan/workouts/existing/edit')
+    const dialog = await openGenerator()
+    expect(button('Preview exercises').disabled).toBe(true)
+    await click(button('Legs'))
+    await click(button('Preview exercises'))
+    expect(dialog.textContent).toContain('Only 2 of 6')
+    expect(dialog.textContent).not.toContain('Glute Bridge')
+    expect(dialog.textContent).not.toContain('Band row')
+    expect(dialog.textContent).not.toContain('Cat Cow')
+    expect(api.rpc).not.toHaveBeenCalled()
+    await click([...dialog.querySelectorAll('label')].find(el => el.textContent.includes('High box squat')).querySelector('input'))
+    await click(button('Add 1 to workout'))
+    expect(document.body.textContent).toContain('2 exercises · 1 prehab')
+    expect(api.rpc).not.toHaveBeenCalled()
+    await click(button('Save workout'))
+    expect(api.rpc).toHaveBeenCalledTimes(1)
+    expect(api.rpc).toHaveBeenCalledWith('save_workout', expect.objectContaining({
+      p_workout_id: 'existing', p_name: 'Existing draft', p_is_ai_generated: false,
+      p_exercises: [
+        { exercise_id: 'bridge', position: 0, sets: 5, reps: 12, rest_seconds: 45, duration_seconds: null },
+        { exercise_id: 'step', position: 1, sets: 4, reps: 8, rest_seconds: 0, duration_seconds: null },
+      ],
+      p_prehab: [expect.objectContaining({ exercise_id: 'cat', sets: 1 })],
+    }))
+  })
+
+  it('uses the chosen count, clears stale previews on filter changes, and closes without changing the draft', async () => {
+    exerciseRows = [strength, step, squat, row, prehab]
+    await mount('/plan/workouts/new')
+    const dialog = await openGenerator()
+    await click(button('Legs'))
+    await act(async () => Simulate.change(dialog.querySelector('select'), { target: { value: '2' } }))
+    await click(button('Preview exercises'))
+    expect(dialog.textContent).toContain('Found 2 matching exercises')
+    expect(dialog.querySelectorAll('input[type="checkbox"]')).toHaveLength(2)
+    await click(button('Back'))
+    expect(button('Add to workout').disabled).toBe(true)
+    expect(dialog.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
+    await click(button('Close Generate by body part'))
+    expect(document.body.textContent).toContain('0 exercises · 0 prehab')
+    expect(api.rpc).not.toHaveBeenCalled()
+  })
+})
