@@ -15,7 +15,7 @@ function feedbackItem(f) {
     type: 'feedback', id: 'fb-' + f.id, at: f.submitted_at, feedbackId: f.id,
     title: `Logged ${f.workouts?.name || 'a workout'}`,
     workoutName: f.workouts?.name || '',
-    rpe: f.rpe || null, feel, note: f.notes || '',
+    rpe: f.rpe || null, feel, note: f.notes || '', completionSnapshot: f.completion_snapshot || null,
   }
 }
 

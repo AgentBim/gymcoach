@@ -15,7 +15,7 @@ export function useInbox(coachId) {
     const [aRes, mRes, fRes, sRes, rRes] = await Promise.all([
       supabase.from('athletes').select('id, full_name, group_name, user_id, active_program_id, program_started_on').eq('coach_id', coachId).order('full_name'),
       supabase.from('messages').select('*').eq('coach_id', coachId).gte('created_at', since(HISTORY_DAYS)).order('created_at'),
-      supabase.from('workout_feedback').select('id, athlete_id, submitted_at, rpe, emoji_rating, notes, workouts(name)').gte('submitted_at', since(FEEDBACK_DAYS)).order('submitted_at'),
+      supabase.from('workout_feedback').select('id, athlete_id, submitted_at, rpe, emoji_rating, notes, completion_snapshot, workouts(name)').gte('submitted_at', since(FEEDBACK_DAYS)).order('submitted_at'),
       supabase.from('thread_state').select('*').eq('coach_id', coachId),
       supabase.from('schedule_requests').select('*').eq('coach_id', coachId).order('created_at'),
     ])

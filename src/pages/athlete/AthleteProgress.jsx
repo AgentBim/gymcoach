@@ -6,6 +6,7 @@ import { athleteStats } from '../../lib/athleteWeek'
 import { feelOf } from '../../lib/feel'
 import { fmtLong } from '../../lib/dates'
 import { resolveDay } from '../../lib/streaks'
+import WorkoutCompletionReview from '../../components/WorkoutCompletionReview'
 import { Button, Card, Chip, Label } from '../../components/ui'
 
 const DOW = ['M', 'T', 'W', 'T', 'F', 'S', 'S']
@@ -74,15 +75,15 @@ export default function AthleteProgress() {
           <h2 style={{ fontSize: 16, fontWeight: 700 }}>{new Date(first + 'T00:00:00').toLocaleDateString('en-US', { month: 'long' })}</h2>
           <span style={{ fontSize: 12.5, color: 'var(--mu2)' }}>{monthDone} of {monthDue.length} due days</span>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6, marginBottom: 6 }}>{DOW.map((d, i) => <Label key={i} style={{ textAlign: 'center' }}>{d}</Label>)}</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6, marginBottom: 6 }}>{DOW.map((d, i) => <Label key={i} style={{ textAlign: 'center' }}>{d}</Label>)}</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6 }}>
           {Array.from({ length: lead }, (_, i) => <span key={'b' + i} />)}
           {Array.from({ length: daysInMonth }, (_, i) => {
             const date = `${month}-${String(i + 1).padStart(2, '0')}`
             const k = kindOf(date)
             return (
               <button key={date} type="button" aria-pressed={sel === date} aria-label={`${fmtLong(date)}, ${k === 'done' ? 'done' : k === 'rest' ? 'rest day' : k === 'due' ? 'due today' : k === 'miss' ? 'missed' : 'upcoming'}`} onClick={() => setSel(date)}
-                style={{ aspectRatio: '1', minHeight: 40, borderRadius: 10, fontSize: 14, fontWeight: 600, cursor: 'pointer', outline: sel === date ? '2px solid var(--tx)' : 'none', outlineOffset: 1, ...cellStyle(k) }}>{i + 1}</button>
+                style={{ width: '100%', minWidth: 0, minHeight: 44, padding: 0, borderRadius: 10, fontSize: 14, fontWeight: 600, cursor: 'pointer', outline: sel === date ? '2px solid var(--tx)' : 'none', outlineOffset: 1, ...cellStyle(k) }}>{i + 1}</button>
             )
           })}
         </div>
@@ -98,9 +99,10 @@ export default function AthleteProgress() {
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {log.rpe && <Chip tone="text" mono>RPE {log.rpe}</Chip>}
             {feel && <Chip tone={feel.tone}>{feel.label}</Chip>}
-            {log.exercises_total > 0 && <Chip>{log.exercises_completed}/{log.exercises_total} exercises</Chip>}
+            {!log.completion_snapshot && log.exercises_total > 0 && <Chip>{log.exercises_completed}/{log.exercises_total} main exercises</Chip>}
           </div>
         )}
+        {log && <WorkoutCompletionReview snapshot={log.completion_snapshot} />}
         {log?.notes && <p style={{ fontSize: 14, color: 'var(--mu2)', marginTop: 10, lineHeight: 1.5 }}>"{log.notes}"</p>}
         {reply && <Link to="/athlete/coach" style={{ display: 'block', marginTop: 10, padding: '10px 12px', borderRadius: 12, background: 'var(--s2)', fontSize: 13.5, lineHeight: 1.5 }}><span style={{ display: 'block', fontSize: 11.5, color: 'var(--mu)', marginBottom: 2 }}>Coach {p.coachName.split(' ')[0]} replied</span>{reply.body}</Link>}
         {!log && kind === 'rest' && <Chip>No session due</Chip>}

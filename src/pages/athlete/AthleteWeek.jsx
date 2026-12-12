@@ -7,15 +7,21 @@ import { buildWeek, programWeekOf, weekRange } from '../../lib/athleteWeek'
 import { mondayOfStr, fmtShort } from '../../lib/dates'
 import { shiftDateStr } from '../../lib/streaks'
 import { Button, Card, Chip, Dialog, Icon, Label, UndoToast } from '../../components/ui'
+import { CollectionStatus } from '../../components/CollectionLoading'
 
 function Exercises({ workoutId }) {
-  const { exercises, prehabExercises, loading } = useWorkoutPreview(workoutId)
-  if (loading) return <div style={{ fontSize: 13, color: 'var(--mu2)' }}>Loading…</div>
+  const { exercises, prehabExercises, loading, refreshing, error, reload, hasData, unavailable } = useWorkoutPreview(workoutId)
+  if (loading || (error && !hasData)) return <CollectionStatus name="workout exercises" loading={loading} error={error} onRetry={reload} />
+  if (unavailable) return <p style={{ fontSize: 13, color: 'var(--mu2)' }}>This workout is unavailable or you no longer have access.</p>
   return (
-    <ol style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 14 }}>
-      {prehabExercises.map(x => <li key={x.id}>{x.exercises?.name} <span style={{ color: 'var(--mu)' }}>· prehab</span></li>)}
-      {exercises.map(x => <li key={x.id}>{x.exercises?.name}</li>)}
-    </ol>
+    <>
+      <CollectionStatus name="workout exercises" refreshing={refreshing} error={error} onRetry={reload} />
+      <ol style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 14 }}>
+        {prehabExercises.map(x => <li key={x.id}>{x.exercises?.name} <span style={{ color: 'var(--mu)' }}>· prehab</span></li>)}
+        {exercises.map(x => <li key={x.id}>{x.exercises?.name}</li>)}
+      </ol>
+      {!exercises.length && !prehabExercises.length && <p style={{ fontSize: 13, color: 'var(--mu2)' }}>Your coach hasn’t added exercises yet.</p>}
+    </>
   )
 }
 

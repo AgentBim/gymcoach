@@ -1,151 +1,163 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
-import { clearRun, readRun, runItems, runTotals } from '../../lib/runState'
+import { useRunDraft } from '../../hooks/useRunDraft'
+import { runItems, runPrescriptionSignature, runTotals } from '../../lib/runState'
+import { completionSnapshot } from '../../lib/workoutCompletion'
 import { shiftDateStr } from '../../lib/streaks'
-import { fmtShort, fmtLong, daysBetween } from '../../lib/dates'
+import { fmtShort } from '../../lib/dates'
+import { DraftStatus, useWorkoutDate, WorkoutLoadState } from '../../components/WorkoutSessionStatus'
+import UnsavedChanges from '../../components/UnsavedChanges'
 import { Button, Icon, Label } from '../../components/ui'
+import './workout-session.css'
 
 const FEELS = [['easy', 'Too easy', 'Could do more'], ['good', 'Good', 'Just right'], ['hard', 'Challenging', 'Had to work'], ['veryhard', 'Very hard', 'Near my limit']]
+const SERVER_REJECTION = /^(P0|22|23|42|42501)/
 
 function Stat({ value, label }) {
-  return (
-    <div style={{ flex: 1, padding: '12px 8px', border: '1px solid var(--br)', borderRadius: 14, background: 'var(--s1)', textAlign: 'center' }}>
-      <div style={{ fontFamily: 'var(--font-head)', fontSize: 26, fontWeight: 800 }}>{value}</div>
-      <Label>{label}</Label>
-    </div>
-  )
+  return <div style={{ flex: 1, padding: '12px 6px', border: '1px solid var(--br)', borderRadius: 14, textAlign: 'center' }}><div style={{ fontFamily: 'var(--font-head)', fontSize: 26, fontWeight: 800 }}>{value}</div><Label>{label}</Label></div>
 }
 
-// Finish and feedback (mockup A4): how it felt, effort, a note; then the
-// streak result.
 export default function AthleteFinish() {
   const { workoutId } = useParams()
-  const navigate = useNavigate()
   const p = useAthletePortal()
-  const { workout, exercises, prehabExercises, loading } = useWorkoutPreview(workoutId)
-  const [feel, setFeel] = useState(null)
-  const [rpe, setRpe] = useState(null)
-  const [note, setNote] = useState('')
-  const [sending, setSending] = useState(false)
+  const date = useWorkoutDate(p.today)
+  return <WorkoutReview key={`${p.athlete.id}:${date}:${workoutId}`} workoutId={workoutId} date={date} p={p} />
+}
+
+function WorkoutReview({ workoutId, date, p }) {
+  const navigate = useNavigate()
+  const preview = useWorkoutPreview(workoutId)
+  const { workout, exercises, prehabExercises, ready } = preview
+  const draft = useRunDraft(p.athlete.id, date, workoutId)
+  const { state, setState, clear } = draft
+  const { feel, rpe, note } = state.feedback
+  const [status, setStatus] = useState('editing')
   const [error, setError] = useState('')
-  const [sent, setSent] = useState(false)
-
-  const run = useMemo(() => readRun(p.athlete.id, p.today, workoutId), [])
+  const [confirmedEarly, setConfirmedEarly] = useState(false)
+  const sending = status === 'submitting'
+  const pending = state.pendingSubmission
+  const request = useRef(null)
+  const mounted = useRef(true)
+  const inFlight = useRef(false)
+  const confirmed = useRef(false)
+  const successHeading = useRef(null)
+  const pendingHeading = useRef(null)
   const items = useMemo(() => runItems(exercises, prehabExercises), [exercises, prehabExercises])
-  const t = runTotals(items, run.done)
-  const minutes = Math.max(1, Math.round((Date.now() - (run.startedAt || Date.now())) / 60000))
+  const t = runTotals(items, state.done)
+  const signature = runPrescriptionSignature(items)
+  const changed = !!state.prescriptionSignature && signature !== state.prescriptionSignature
+  const early = t.doneSets < t.totalSets
+  const minutes = Math.max(1, Math.round((Date.now() - state.startedAt) / 60000))
   const first = (p.coachName || 'your coach').split(' ')[0]
-
+  const logged = p.feedbackByDate.get(date)
+  const ownReceipt = !!logged?.submission_id && logged.submission_id === state.submissionId
+  const succeeded = status === 'succeeded' || ownReceipt
+  const locked = sending || !!pending
   const next = useMemo(() => {
     for (let i = 1; i <= 21; i++) {
-      const date = shiftDateStr(p.today, i)
-      const d = p.planFor(date)
-      if (d.kind === 'due' && d.workout) return { date, ...d }
+      const nextDate = shiftDateStr(p.today, i), plan = p.planFor(nextDate)
+      if (plan.kind === 'due' && plan.workout) return { date: nextDate, ...plan }
     }
     return null
   }, [p.planFor, p.today])
 
-  if (!sent && p.feedbackByDate.has(p.today)) return <Navigate to="/athlete" replace />
-  if (loading) return <div style={{ color: 'var(--mu)', textAlign: 'center', padding: 40 }}>Loading…</div>
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; request.current?.abort() } }, [])
+  useEffect(() => {
+    if (ownReceipt && status !== 'succeeded') { confirmed.current = true; setStatus('succeeded'); clear(logged.submission_id) }
+  }, [ownReceipt, status, clear])
+  useEffect(() => { if (succeeded) successHeading.current?.focus() }, [succeeded])
+  useEffect(() => { if (pending && !succeeded) pendingHeading.current?.focus() }, [!!pending, succeeded])
+
+  function feedback(patch) { if (!locked) setState(s => s.pendingSubmission ? s : ({ ...s, feedback: { ...s.feedback, ...patch }, prescriptionSignature: s.prescriptionSignature || signature })) }
 
   async function send() {
-    setSending(true); setError('')
-    const { error: e } = await supabase.rpc('submit_athlete_workout_feedback', {
-      p_workout_id: workoutId, p_emoji_rating: feel, p_rpe: rpe, p_notes: note.trim() || null,
-      p_exercises_completed: Math.min(t.exercisesDone, exercises.length), p_completed_date: p.today,
-    })
-    if (e) { setSending(false); setError(e.message); return }
-    clearRun(p.athlete.id, p.today, workoutId)
-    await p.refresh()
-    setSending(false)
-    setSent(true)
+    if (inFlight.current || !p.ready || (!pending && (!ready || changed || !t.totalSets || (!feel && !rpe) || (early && !confirmedEarly)))) return
+    inFlight.current = true
+    const payload = pending?.payload || {
+      p_workout_id: workoutId, p_submission_id: state.submissionId,
+      p_completion: completionSnapshot(items, state.done), p_emoji_rating: feel,
+      p_rpe: rpe, p_notes: note.trim() || null, p_completed_date: date,
+    }
+    const controller = new AbortController()
+    request.current = controller
+    let timeout
+    try {
+      const saved = setState(s => {
+        if (s.submissionId !== payload.p_submission_id) return s
+        if (!s.pendingSubmission && JSON.stringify(completionSnapshot(items, s.done)) !== JSON.stringify(payload.p_completion)) return s
+        if (!s.pendingSubmission && (s.feedback.feel !== payload.p_emoji_rating || s.feedback.rpe !== payload.p_rpe || (s.feedback.note.trim() || null) !== payload.p_notes)) return s
+        return { ...s, pendingSubmission: { payload }, rest: null, hold: null }
+      })
+      const retained = saved.state.pendingSubmission?.payload
+      if (saved.blocked || !retained || !Object.keys(payload).every(key => JSON.stringify(retained[key]) === JSON.stringify(payload[key]))) {
+        setError('This workout changed in another tab. Review the updated sets before sending.')
+        return
+      }
+      setStatus('submitting'); setError('')
+      const expired = new Promise((_, reject) => { timeout = setTimeout(() => { controller.abort(); reject(new Error('timeout')) }, 15000) })
+      const result = await Promise.race([supabase.rpc('submit_athlete_workout_feedback_v2', payload).abortSignal(controller.signal), expired])
+      if (result.error) {
+        if (SERVER_REJECTION.test(result.error.code || '')) setState(s => s.submissionId === payload.p_submission_id ? { ...s, pendingSubmission: null } : s)
+        throw result.error
+      }
+      if (!result.data) throw new Error('Missing confirmation')
+      confirmed.current = true
+      if (mounted.current) setStatus('succeeded')
+      clear(payload.p_submission_id)
+      // Confirmation is independent of a slower portal refresh.
+      void Promise.resolve(p.refresh()).catch(() => {})
+    } catch (e) {
+      if (mounted.current && !confirmed.current) {
+        setStatus('failed')
+        setError(SERVER_REJECTION.test(e.code || '') ? `${e.message || 'Your workout could not be sent.'} Your draft is saved. Review your workout and try again.` : 'We could not confirm delivery. Your saved submission is ready to retry safely; it will not create a duplicate.')
+      }
+    } finally {
+      clearTimeout(timeout); inFlight.current = false
+    }
   }
 
-  const wrap = { minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--bg)' }
-  const body = { flex: 1, width: '100%', maxWidth: 600, margin: '0 auto', boxSizing: 'border-box', padding: 'max(24px, calc(var(--sat) + 16px)) 16px 24px', display: 'flex', flexDirection: 'column', gap: 18 }
-  const foot = { position: 'sticky', bottom: 0, background: 'var(--s1)', borderTop: '1px solid var(--br)', padding: '12px 16px calc(14px + env(safe-area-inset-bottom))' }
-
-  if (sent) {
-    const gap = p.best > p.streak ? p.best - p.streak : 0
-    return (
-      <div style={wrap}>
-        <div style={body}>
-          <div style={{ textAlign: 'center', paddingTop: 24 }}>
-            <span style={{ width: 72, height: 72, borderRadius: 24, background: 'rgba(199,228,92,.14)', color: 'var(--ac)', display: 'inline-grid', placeItems: 'center' }}><Icon name="flame" size={38} /></span>
-            <h1 style={{ fontFamily: 'var(--font-head)', fontSize: 40, fontWeight: 800, marginTop: 14 }}>{p.streak} day streak</h1>
-            <p style={{ fontSize: 14.5, color: 'var(--mu2)', marginTop: 6 }}>Sent to Coach {first}. You'll see their reply under Coach.</p>
-          </div>
-          {next && (
-            <div style={{ padding: 18, border: '1px solid var(--br)', borderRadius: 16, background: 'var(--s1)' }}>
-              <Label>Next up · {fmtShort(next.date)}</Label>
-              <div style={{ fontSize: 20, fontWeight: 700, margin: '8px 0 2px' }}>{next.workout.name}</div>
-              <div style={{ fontSize: 13, color: 'var(--mu2)' }}>{daysBetween(p.today, next.date) === 1 ? 'Tomorrow' : fmtLong(next.date)} · {next.workout.exercises} exercises{next.workout.prehab ? ` with ${next.workout.prehab} prehab` : ''}.</div>
-            </div>
-          )}
-          {gap > 0 && <div style={{ padding: '14px 18px', border: '1px solid var(--br)', borderRadius: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}><span style={{ fontSize: 14 }}>Your best streak is {p.best} days. {gap} to go.</span><span style={{ fontFamily: 'var(--font-head)', fontSize: 28, fontWeight: 800, color: 'var(--ac)' }}>{p.streak}</span></div>}
-        </div>
-        <div style={{ ...foot, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <Button variant="primary" onClick={() => navigate('/athlete')} style={{ minHeight: 52 }}>Back to Today</Button>
-          <Button onClick={() => navigate('/athlete/coach')} style={{ minHeight: 48 }}>Open Coach inbox</Button>
-        </div>
-      </div>
-    )
-  }
-
-  const missing = !feel && !rpe
-  return (
-    <div style={wrap}>
-      <div style={body}>
-        <div style={{ textAlign: 'center' }}>
-          <span style={{ width: 56, height: 56, borderRadius: 18, background: 'rgba(199,228,92,.14)', color: 'var(--ac)', display: 'inline-grid', placeItems: 'center' }}><Icon name="check" size={30} strokeWidth={2.6} /></span>
-          <h1 style={{ fontFamily: 'var(--font-head)', fontSize: 34, fontWeight: 800, marginTop: 10 }}>{workout?.name || 'Workout'} done</h1>
-          <p style={{ fontSize: 14, color: 'var(--mu2)', marginTop: 4 }}>Streak goes to <b style={{ color: 'var(--tx)' }}>{p.streak + 1} days</b> once you send this.</p>
-        </div>
-
-        <div style={{ display: 'flex', gap: 10 }}>
-          <Stat value={t.totalSets ? `${t.doneSets}/${t.totalSets}` : '–'} label="Sets" />
-          <Stat value={`${minutes}m`} label="Time" />
-          <Stat value={t.prehabTotal ? (t.prehabDone >= t.prehabTotal ? 'Done' : `${t.prehabDone}/${t.prehabTotal}`) : '–'} label="Prehab" />
-        </div>
-
-        <section>
-          <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 10 }}>How did it feel?</h2>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
-            {FEELS.map(([k, label, sub]) => (
-              <button key={k} type="button" aria-pressed={feel === k} onClick={() => setFeel(feel === k ? null : k)}
-                style={{ minHeight: 60, borderRadius: 14, border: `1px solid ${feel === k ? 'var(--ac)' : 'var(--br2)'}`, background: feel === k ? 'var(--ac)' : 'transparent', color: feel === k ? 'var(--ac-ink)' : 'var(--tx)', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', fontSize: 15, fontWeight: 700 }}>
-                {label}<small style={{ fontSize: 11.5, fontWeight: 500, opacity: 0.8 }}>{sub}</small>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section>
-          <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 10 }}>Effort <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--mu2)' }}>1 easy, 10 maximum</span></h2>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
-            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => (
-              <button key={n} type="button" aria-pressed={rpe === n} onClick={() => setRpe(rpe === n ? null : n)}
-                style={{ minHeight: 48, borderRadius: 12, border: `1px solid ${rpe === n ? 'var(--ac)' : 'var(--br2)'}`, background: rpe === n ? 'var(--ac)' : 'transparent', color: rpe === n ? 'var(--ac-ink)' : 'var(--tx)', fontSize: 16, fontWeight: 700, cursor: 'pointer' }}>{n}</button>
-            ))}
-          </div>
-        </section>
-
-        <section>
-          <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 10 }}>Anything your coach should know? <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--mu2)' }}>Optional</span></h2>
-          <textarea aria-label="Note for coach" placeholder="Shoulder felt tight on dips…" value={note} onChange={e => setNote(e.target.value)} rows={3}
-            style={{ width: '100%', resize: 'none', background: 'var(--s1)', border: '1px solid var(--br2)', borderRadius: 12, color: 'var(--tx)', font: 'inherit', fontSize: 14.5, lineHeight: 1.5, padding: '10px 12px', outline: 'none' }} />
-        </section>
-        {error && <p role="alert" style={{ fontSize: 13, color: '#E2695A' }}>{error}</p>}
-      </div>
-      <div style={foot}>
-        <div style={{ maxWidth: 600, margin: '0 auto' }}>
-          <Button variant="primary" onClick={send} disabled={missing || sending} style={{ width: '100%', minHeight: 52, fontSize: 15 }}>{sending ? 'Sending…' : `Send to Coach ${first}`}</Button>
-          <div style={{ fontSize: 12, color: 'var(--mu2)', textAlign: 'center', marginTop: 6 }}>{missing ? 'Pick how it felt or an effort number to send. Your streak counts either way.' : 'Your coach sees this today.'}</div>
-        </div>
-      </div>
+  if (succeeded) return <div className="workout-session">
+    <main className="workout-review-body">
+      <div style={{ textAlign: 'center', paddingTop: 24 }}><Icon name="check" size={48} /><h1 ref={successHeading} tabIndex={-1} style={{ fontFamily: 'var(--font-head)', fontSize: 40, margin: '16px 0 8px' }}>Workout sent</h1><p>Coach {first} can review your completed and unfinished sets.</p>{logged && !p.refreshing && !p.error && <p style={{ color: 'var(--ac)', marginTop: 12 }}>{p.streak} day streak</p>}</div>
+      {next && <section className="workout-session-notice"><Label>Next up · {fmtShort(next.date)}</Label><h2 style={{ fontSize: 20, marginTop: 8 }}>{next.workout.name}</h2></section>}
+    </main><footer className="workout-review-footer"><div className="workout-session-footer-inner" style={{ display: 'grid', gap: 8 }}><Button variant="primary" onClick={() => navigate('/athlete')} style={{ minHeight: 52 }}>Back to Today</Button><Button onClick={() => navigate('/athlete/coach')} style={{ minHeight: 48 }}>Open Coach inbox</Button></div></footer>
+  </div>
+  if (logged && status === 'editing' && !pending) return <Navigate to="/athlete" replace />
+  if (pending) {
+    const saved = pending.payload
+    const total = saved.p_completion.items.reduce((n, it) => n + it.prescribed_sets, 0)
+    const completed = saved.p_completion.items.reduce((n, it) => n + it.completed_sets, 0)
+    return <div className="workout-session">
+      <UnsavedChanges saving={sending} noun="workout feedback" />
+      <main className="workout-review-body"><h1 ref={pendingHeading} tabIndex={-1} style={{ fontFamily: 'var(--font-head)', fontSize: 34 }}>Confirm saved submission</h1>{sending && <p role="status">Sending your workout…</p>}<p style={{ lineHeight: 1.6 }}>Your reviewed workout is saved with {completed} of {total} sets complete. Retry to confirm delivery before changing it. Retrying will not log a second workout.</p><DraftStatus draft={draft} />
+        {saved.p_emoji_rating && <p>How it felt: {FEELS.find(([key]) => key === saved.p_emoji_rating)?.[1]}</p>}{saved.p_rpe && <p>Effort: {saved.p_rpe}/10</p>}{saved.p_notes && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{saved.p_notes}</p>}
+        {error && <p role="alert" style={{ color: '#E2695A', lineHeight: 1.5 }}>{error}</p>}
+      </main><footer className="workout-review-footer"><div className="workout-session-footer-inner" style={{ display: 'grid', gap: 8 }}><Button variant="primary" onClick={send} disabled={sending || !p.ready} style={{ minHeight: 52 }}>{sending ? 'Sending…' : 'Retry saved submission'}</Button><Button disabled={sending} onClick={() => navigate('/athlete')} style={{ minHeight: 48 }}>Save and return to Today</Button></div></footer>
     </div>
-  )
+  }
+  if (preview.loading || !workout || !items.length || (!preview.hasData && preview.error)) return <WorkoutLoadState {...preview} />
+
+  return <div className="workout-session">
+    <UnsavedChanges saving={sending} noun="workout feedback" />
+    <main className="workout-review-body">
+      <Button onClick={() => navigate(`/athlete/run/${workoutId}?date=${date}`)} disabled={sending} style={{ alignSelf: 'flex-start', minHeight: 44 }}><Icon name="back" size={18} />Return to workout</Button>
+      <div><Label>{date === p.today ? 'Today' : date}</Label><h1 style={{ fontFamily: 'var(--font-head)', fontSize: 34, marginTop: 6 }}>{early ? 'Review unfinished workout' : 'Review workout'}</h1><p style={{ fontSize: 16, marginTop: 8 }}>{workout.name}</p><p style={{ fontSize: 14, color: 'var(--mu2)', lineHeight: 1.5, marginTop: 6 }}>{early ? `${t.totalSets - t.doneSets} sets remain. You can return to finish them, or send this as an early finish.` : 'All sets are complete. Review your feedback before sending.'}</p></div>
+      <DraftStatus draft={draft} />
+      {(preview.error || changed || !items.length) && <div className="workout-session-notice" role="alert">{changed ? 'Your coach updated the prescription. Return to the workout to review the change before sending.' : preview.error ? 'Could not refresh the full workout. Retry before sending.' : 'There are no exercises to report.'}{preview.error && <><br /><Button onClick={preview.reload}>Retry workout</Button></>}</div>}
+      <div style={{ display: 'flex', gap: 8 }}><Stat value={`${t.doneSets}/${t.totalSets}`} label="Sets" /><Stat value={`${minutes}m`} label="Elapsed time" /><Stat value={t.prehabTotal ? `${t.prehabDone}/${t.prehabTotal}` : '–'} label="Prehab sets" /></div>
+      <section aria-label="Set review"><h2 style={{ fontSize: 16, marginBottom: 10 }}>What your coach will see</h2><ul className="workout-review-summary">{items.map(it => <li key={it.key}><span>{it.name}<small style={{ display: 'block', color: 'var(--mu2)' }}>{it.group}{!(state.done[it.key] > 0) ? ' · skipped' : (state.done[it.key] || 0) < it.sets ? ' · unfinished' : ' · complete'}</small></span><span>{Math.min(state.done[it.key] || 0, it.sets)}/{it.sets} sets</span></li>)}</ul></section>
+      <fieldset disabled={locked} style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 18 }}>
+        <section><h2 style={{ fontSize: 16, marginBottom: 10 }}>How did it feel?</h2><div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 8 }}>{FEELS.map(([key, label, sub]) => <button key={key} type="button" aria-pressed={feel === key} onClick={() => feedback({ feel: feel === key ? null : key })} style={{ minHeight: 64, borderRadius: 14, border: `1px solid ${feel === key ? 'var(--ac)' : 'var(--br2)'}`, background: feel === key ? 'var(--ac)' : 'transparent', color: feel === key ? 'var(--ac-ink)' : 'var(--tx)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', fontSize: 15, fontWeight: 700 }}>{label}<small style={{ fontSize: 12, fontWeight: 400 }}>{sub}</small></button>)}</div></section>
+        <section><h2 style={{ fontSize: 16, marginBottom: 10 }}>Effort <span style={{ color: 'var(--mu2)', fontSize: 12, fontWeight: 400 }}>1 easy, 10 maximum</span></h2><div style={{ display: 'grid', gridTemplateColumns: 'repeat(5,1fr)', gap: 8 }}>{Array.from({ length: 10 }, (_, i) => i + 1).map(n => <button key={n} type="button" aria-label={`Effort ${n}`} aria-pressed={rpe === n} onClick={() => feedback({ rpe: rpe === n ? null : n })} style={{ minHeight: 48, borderRadius: 12, border: `1px solid ${rpe === n ? 'var(--ac)' : 'var(--br2)'}`, background: rpe === n ? 'var(--ac)' : 'transparent', color: rpe === n ? 'var(--ac-ink)' : 'var(--tx)', fontSize: 16, fontWeight: 700 }}>{n}</button>)}</div></section>
+        <section><label htmlFor="workout-note" style={{ display: 'block', fontSize: 16, fontWeight: 700, marginBottom: 10 }}>Anything your coach should know? <small style={{ color: 'var(--mu2)', fontSize: 12, fontWeight: 400 }}>Optional</small></label><textarea id="workout-note" aria-label="Note for coach" aria-describedby="note-count" className="workout-review-note" maxLength={1000} value={note} onChange={e => feedback({ note: e.target.value })} rows={3} placeholder="How did the session go?" /><p id="note-count" style={{ fontSize: 12, color: 'var(--mu2)', textAlign: 'right', marginTop: 4 }}>{note.length}/1000 characters</p></section>
+      </fieldset>
+      {early && !pending && <label className="workout-review-confirm"><input type="checkbox" checked={confirmedEarly} onChange={e => setConfirmedEarly(e.target.checked)} disabled={sending} /><span>{t.doneSets === 0 ? 'I am ending this workout without completing any sets.' : `I am finishing early with ${t.doneSets} of ${t.totalSets} sets complete.`} My coach will see the unfinished work. This still counts toward my streak.</span></label>}
+      {pending && !sending && <p className="workout-session-notice" role="status">A saved submission is awaiting confirmation. Retry to confirm delivery before changing this workout.</p>}
+      {error && <p role="alert" style={{ color: '#E2695A', fontSize: 14, lineHeight: 1.5 }}>{error}</p>}
+    </main>
+    <footer className="workout-review-footer"><div className="workout-session-footer-inner"><Button variant="primary" onClick={send} disabled={sending || !p.ready || (!pending && (!ready || changed || !t.totalSets || (!feel && !rpe) || (early && !confirmedEarly)))} style={{ width: '100%', minHeight: 52, fontSize: 15 }}>{sending ? 'Sending…' : pending ? 'Retry saved submission' : `Send to Coach ${first}`}</Button><p className="workout-footer-help">{pending ? 'Retrying is safe and will not log a second workout.' : !feel && !rpe ? 'Pick how it felt or an effort number to send.' : 'Your sets and feedback are sent together.'}</p></div></footer>
+  </div>
 }

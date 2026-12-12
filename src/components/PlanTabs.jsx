@@ -1,4 +1,7 @@
 import { NavLink } from 'react-router-dom'
+import './PlanTabs.css'
+import { useAuth } from '../hooks/useAuth'
+import { libraryHref } from '../lib/libraryView'
 
 // Programs / Workouts / Exercises: the three sections under Plan.
 const TABS = [
@@ -8,12 +11,14 @@ const TABS = [
 ]
 
 export default function PlanTabs() {
+  const { user } = useAuth()
   return (
-    <nav aria-label="Plan sections" style={{ display: 'flex', gap: 4, padding: '0 16px', borderBottom: '1px solid var(--br)', background: 'var(--bg)', overflowX: 'auto' }}>
+    <nav aria-label="Plan sections" className="plan-tabs">
       {TABS.map(t => (
-        <NavLink key={t.to} to={t.to}
-          style={({ isActive }) => ({ padding: '14px 14px 12px', fontSize: 13.5, fontWeight: isActive ? 700 : 500, whiteSpace: 'nowrap',
-            color: isActive ? 'var(--ac)' : 'var(--mu2)', borderBottom: `2px solid ${isActive ? 'var(--ac)' : 'transparent'}`, marginBottom: -1 })}>
+        <NavLink key={t.to} to={t.label === 'Exercises' ? libraryHref(user?.id) : t.to}
+          className="plan-tab"
+          style={({ isActive }) => ({ fontWeight: isActive ? 700 : 500,
+            color: isActive ? 'var(--ac)' : 'var(--mu2)', borderBottom: `2px solid ${isActive ? 'var(--ac)' : 'transparent'}` })}>
           {t.label}
         </NavLink>
       ))}

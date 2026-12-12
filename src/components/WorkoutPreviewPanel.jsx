@@ -1,6 +1,7 @@
 import { useState, useRef, useLayoutEffect, useEffect } from 'react'
 import { useWorkoutPreview } from '../lib/useWorkoutPreview'
 import WorkoutPreviewCard from './WorkoutPreviewCard'
+import { CollectionStatus } from './CollectionLoading'
 
 const MARGIN = 8
 const WIDTH = 340
@@ -18,7 +19,7 @@ const WIDTH = 340
 export default function WorkoutPreviewPanel({ workoutId, draftWorkout = null, anchorRect, onClose, onEdit }) {
   const panelRef = useRef(null)
   const [style, setStyle] = useState({ position: 'fixed', top: -9999, left: -9999, width: WIDTH, opacity: 0 })
-  const { workout, exercises, prehabExercises, loading } = useWorkoutPreview(workoutId, draftWorkout)
+  const { workout, exercises, prehabExercises, loading, refreshing, error, hasData, reload } = useWorkoutPreview(workoutId, draftWorkout)
 
   useLayoutEffect(() => {
     const el = panelRef.current
@@ -39,7 +40,7 @@ export default function WorkoutPreviewPanel({ workoutId, draftWorkout = null, an
       : Math.max(MARGIN, anchorRect.top - MARGIN - height)
 
     setStyle({ position: 'fixed', top, left, width, maxHeight, opacity: 1 })
-  }, [anchorRect, loading])
+  }, [anchorRect, loading, error, workout])
 
   useEffect(() => {
     function handleOutside(e) {
@@ -64,18 +65,17 @@ export default function WorkoutPreviewPanel({ workoutId, draftWorkout = null, an
       </div>
 
       <div style={{ padding: '0 16px', overflowY: 'auto', flex: 1 }}>
-        {loading ? (
-          <div style={{ color: 'var(--mu)', textAlign: 'center', padding: '20px 0' }}>Loading...</div>
-        ) : !workout ? (
-          <div style={{ color: 'var(--mu)', textAlign: 'center', padding: '20px 0' }}>Workout not found</div>
-        ) : (
+        <CollectionStatus name="this workout" loading={loading} refreshing={refreshing} error={error} onRetry={reload} />
+        {!loading && hasData && !workout ? (
+          <div style={{ color: 'var(--mu)', textAlign: 'center', padding: '20px 0' }}>This workout is unavailable or you no longer have access.</div>
+        ) : workout ? (
           <>
             {draftWorkout && (
               <div style={{ fontSize: 11, color: 'var(--mu)', marginBottom: 10 }}>Generated draft · created when you save the program</div>
             )}
             <WorkoutPreviewCard workout={workout} exercises={exercises} prehabExercises={prehabExercises} />
           </>
-        )}
+        ) : null}
       </div>
 
       {workout && !draftWorkout && onEdit && (
