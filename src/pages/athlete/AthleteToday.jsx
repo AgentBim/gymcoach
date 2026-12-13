@@ -4,7 +4,7 @@ import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
 import { useRunDraft } from '../../hooks/useRunDraft'
 import { WorkoutLoadState } from '../../components/WorkoutSessionStatus'
-import { buildWeek } from '../../lib/athleteWeek'
+import { buildWeek, isScheduledTraining, logsDifferentWorkout } from '../../lib/athleteWeek'
 import { fmtLong, fmtShort, mondayOfStr, daysBetween } from '../../lib/dates'
 import { shiftDateStr } from '../../lib/streaks'
 import { Avatar, Button, Card, Chip, Dot, Icon, Label } from '../../components/ui'
@@ -45,7 +45,7 @@ export default function AthleteToday() {
   const logged = p.feedbackByDate.get(today)
   const first = athlete.full_name.split(' ')[0]
   const programWeek = useMemo(() => {
-    if (!program || !athlete.program_started_on) return ''
+    if (!program || !athlete.program_started_on || today < athlete.program_started_on) return ''
     const mon = mondayOfStr(today)
     const diff = Math.round(daysBetween(mondayOfStr(athlete.program_started_on), mon) / 7)
     return `Week ${(((diff % program.duration_weeks) + program.duration_weeks) % program.duration_weeks) + 1}`
@@ -78,10 +78,11 @@ export default function AthleteToday() {
   const assigned = [...new Map(p.assigned.map(workout => [workout.id, workout])).values()]
     .filter(workout => !hasScheduledSession || workout.id !== plan.workout.id)
   const freeChoice = !logged && plan.kind === 'due' && !plan.workoutId
+  const scheduledDue = isScheduledTraining(plan)
   const assignedHint = logged
     ? 'You already logged a workout today. You can log another on a different day.'
-    : hasScheduledSession
-      ? 'These are separate from your schedule. You can log only one workout today, so choose which one to send to your coach.'
+    : scheduledDue
+      ? 'If you log a different workout, it uses today’s one log and does not count toward ' + (plan.name || 'your scheduled workout') + '. Ask your coach to change the schedule before logging if this is a replacement.'
       : 'Choose a workout assigned by your coach. You can log one workout per day.'
 
   const main = (() => {
@@ -90,9 +91,9 @@ export default function AthleteToday() {
         <Card style={{ padding: 18 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <span style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(199,228,92,.14)', color: 'var(--ac)', display: 'grid', placeItems: 'center' }}><Icon name="check" size={22} strokeWidth={2.4} /></span>
-            <div><div style={{ fontSize: 16, fontWeight: 700 }}>{logged.workouts?.name || 'Workout'} logged</div><div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 2 }}>Your streak is {p.streak} days. Your coach sees this today.</div></div>
+            <div><div style={{ fontSize: 16, fontWeight: 700 }}>{logged.completion_snapshot?.workout_name || logged.workouts?.name || 'Workout'} logged</div><div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 2 }}>Your streak is {p.streak} days. Your coach sees this today.</div></div>
           </div>
-          <p style={{ fontSize: 13, color: 'var(--mu2)', lineHeight: 1.5, marginTop: 12 }}>Today's workout is logged. This app currently logs one workout per day.</p>
+          <p style={{ fontSize: 13, color: 'var(--mu2)', lineHeight: 1.5, marginTop: 12 }}>{logsDifferentWorkout(plan, logged.workout_id) ? 'This log stays in your history, but does not count toward ' + (plan.name || 'the scheduled workout') + '. You can log only one workout per day.' : 'This workout is logged. You can log only one workout per day.'}</p>
         </Card>
       )
     }
@@ -177,7 +178,7 @@ export default function AthleteToday() {
           {week.map(d => (
             <div key={d.date} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
               <Label>{d.label[0]}</Label>
-              <Dot state={d.status === 'done' ? 'done' : d.date === today && d.kind === 'due' ? 'today' : d.status === 'missed' ? 'miss' : d.status === 'scheduled' ? 'future' : 'rest'} size={22} />
+              <Dot state={d.status === 'done' || d.status === 'logged' ? 'done' : d.status === 'different' || d.status === 'missed' ? 'miss' : d.status === 'due' ? 'today' : d.status === 'scheduled' ? 'future' : 'rest'} size={22} />
             </div>
           ))}
         </div>
