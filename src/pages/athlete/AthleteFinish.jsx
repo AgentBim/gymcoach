@@ -5,6 +5,7 @@ import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
 import { useRunDraft } from '../../hooks/useRunDraft'
 import { runItems, runPrescriptionSignature, runTotals } from '../../lib/runState'
+import { logsDifferentWorkout } from '../../lib/athleteWeek'
 import { completionSnapshot } from '../../lib/workoutCompletion'
 import { shiftDateStr } from '../../lib/streaks'
 import { fmtShort } from '../../lib/dates'
@@ -37,6 +38,10 @@ function WorkoutReview({ workoutId, date, p }) {
   const [status, setStatus] = useState('editing')
   const [error, setError] = useState('')
   const [confirmedEarly, setConfirmedEarly] = useState(false)
+  const [confirmedDifferent, setConfirmedDifferent] = useState(null)
+  const plan = p.planFor(date)
+  const differentWorkout = logsDifferentWorkout(plan, workoutId)
+  const needsDifferentConfirmation = differentWorkout && confirmedDifferent !== plan.workoutId
   const sending = status === 'submitting'
   const pending = state.pendingSubmission
   const request = useRef(null)
@@ -74,7 +79,7 @@ function WorkoutReview({ workoutId, date, p }) {
   function feedback(patch) { if (!locked) setState(s => s.pendingSubmission ? s : ({ ...s, feedback: { ...s.feedback, ...patch }, prescriptionSignature: s.prescriptionSignature || signature })) }
 
   async function send() {
-    if (inFlight.current || !p.ready || (!pending && (!ready || changed || !t.totalSets || (!feel && !rpe) || (early && !confirmedEarly)))) return
+    if (inFlight.current || !p.ready || (!pending && (!ready || changed || !t.totalSets || (!feel && !rpe) || (early && !confirmedEarly) || needsDifferentConfirmation))) return
     inFlight.current = true
     const payload = pending?.payload || {
       p_workout_id: workoutId, p_submission_id: state.submissionId,
@@ -154,10 +159,14 @@ function WorkoutReview({ workoutId, date, p }) {
         <section><h2 style={{ fontSize: 16, marginBottom: 10 }}>Effort <span style={{ color: 'var(--mu2)', fontSize: 12, fontWeight: 400 }}>1 easy, 10 maximum</span></h2><div style={{ display: 'grid', gridTemplateColumns: 'repeat(5,1fr)', gap: 8 }}>{Array.from({ length: 10 }, (_, i) => i + 1).map(n => <button key={n} type="button" aria-label={`Effort ${n}`} aria-pressed={rpe === n} onClick={() => feedback({ rpe: rpe === n ? null : n })} style={{ minHeight: 48, borderRadius: 12, border: `1px solid ${rpe === n ? 'var(--ac)' : 'var(--br2)'}`, background: rpe === n ? 'var(--ac)' : 'transparent', color: rpe === n ? 'var(--ac-ink)' : 'var(--tx)', fontSize: 16, fontWeight: 700 }}>{n}</button>)}</div></section>
         <section><label htmlFor="workout-note" style={{ display: 'block', fontSize: 16, fontWeight: 700, marginBottom: 10 }}>Anything your coach should know? <small style={{ color: 'var(--mu2)', fontSize: 12, fontWeight: 400 }}>Optional</small></label><textarea id="workout-note" aria-label="Note for coach" aria-describedby="note-count" className="workout-review-note" maxLength={1000} value={note} onChange={e => feedback({ note: e.target.value })} rows={3} placeholder="How did the session go?" /><p id="note-count" style={{ fontSize: 12, color: 'var(--mu2)', textAlign: 'right', marginTop: 4 }}>{note.length}/1000 characters</p></section>
       </fieldset>
+      {differentWorkout && !pending && <section className="workout-session-notice" aria-label="Different scheduled workout">
+        <p>{plan.name || 'A different workout'} is scheduled for this day. Sending this workout uses your one log and will not count toward that session. To treat this as a replacement, ask your coach to update the schedule before sending.</p>
+        <label className="workout-review-confirm"><input type="checkbox" checked={!needsDifferentConfirmation} onChange={e => setConfirmedDifferent(e.target.checked ? plan.workoutId : null)} disabled={sending} /><span>I want to log this workout instead of the scheduled session.</span></label>
+      </section>}
       {early && !pending && <label className="workout-review-confirm"><input type="checkbox" checked={confirmedEarly} onChange={e => setConfirmedEarly(e.target.checked)} disabled={sending} /><span>{t.doneSets === 0 ? 'I am ending this workout without completing any sets.' : `I am finishing early with ${t.doneSets} of ${t.totalSets} sets complete.`} My coach will see the unfinished work. This still counts toward my streak.</span></label>}
       {pending && !sending && <p className="workout-session-notice" role="status">A saved submission is awaiting confirmation. Retry to confirm delivery before changing this workout.</p>}
       {error && <p role="alert" style={{ color: '#E2695A', fontSize: 14, lineHeight: 1.5 }}>{error}</p>}
     </main>
-    <footer className="workout-review-footer"><div className="workout-session-footer-inner"><Button variant="primary" onClick={send} disabled={sending || !p.ready || (!pending && (!ready || changed || !t.totalSets || (!feel && !rpe) || (early && !confirmedEarly)))} style={{ width: '100%', minHeight: 52, fontSize: 15 }}>{sending ? 'Sending…' : pending ? 'Retry saved submission' : `Send to Coach ${first}`}</Button><p className="workout-footer-help">{pending ? 'Retrying is safe and will not log a second workout.' : !feel && !rpe ? 'Pick how it felt or an effort number to send.' : 'Your sets and feedback are sent together.'}</p></div></footer>
+    <footer className="workout-review-footer"><div className="workout-session-footer-inner"><Button variant="primary" onClick={send} disabled={sending || !p.ready || (!pending && (!ready || changed || !t.totalSets || (!feel && !rpe) || (early && !confirmedEarly) || needsDifferentConfirmation))} style={{ width: '100%', minHeight: 52, fontSize: 15 }}>{sending ? 'Sending…' : pending ? 'Retry saved submission' : `Send to Coach ${first}`}</Button><p className="workout-footer-help">{pending ? 'Retrying is safe and will not log a second workout.' : !feel && !rpe ? 'Pick how it felt or an effort number to send.' : 'Your sets and feedback are sent together.'}</p></div></footer>
   </div>
 }

@@ -18,7 +18,7 @@ import { feelOf } from '../lib/rosterStatus'
 import { Avatar, Button, Card, Chip, Dialog, EmptyState, Icon, Label, Page, Segmented, UndoToast } from '../components/ui'
 
 const TYPE_OPTS = [{ value: 'training', label: 'Training' }, { value: 'rest', label: 'Rest' }, { value: 'recovery', label: 'Recovery' }]
-const STATUS_TEXT = { done: 'Done', missed: 'Missed', due: 'Due, not logged', scheduled: 'Scheduled', optional: 'Optional', rest: '' }
+const STATUS_TEXT = { different: 'Other workout logged', logged: 'Workout logged', done: 'Done', missed: 'Missed', due: 'Due, not logged', scheduled: 'Scheduled', optional: 'Optional', rest: '' }
 
 function WorkoutList({ workoutId }) {
   const { exercises, prehabExercises, loading, refreshing, error, reload, hasData, unavailable } = useWorkoutPreview(workoutId)
@@ -124,7 +124,6 @@ export default function AthleteHub() {
     ;[...feedback].reverse().forEach(f => { if (f.completed_date) m.set(f.completed_date, f) })
     return m
   }, [feedback])
-  const completedDates = useMemo(() => new Set(feedback.map(f => f.completed_date).filter(Boolean)), [feedback])
 
   const monday = shiftDateStr(mondayOfStr(today), offset * 7)
   const weekIsPast = shiftDateStr(monday, 6) < today
@@ -141,14 +140,14 @@ export default function AthleteHub() {
 
   const stats = athlete ? athleteStats({ feedback, athlete, program, cells, overrides, today }) : null
   const trend = useMemo(() => weeklyTrend({ feedback, today }), [feedback, today])
-  const progress = athlete ? programProgress({ athlete, program, cells, completedDates, today }) : null
+  const progress = athlete ? programProgress({ athlete, program, cells, overrides, feedbackByDate, today }) : null
   const weekNo = athlete ? programWeekOf(athlete, program, monday) : null
   const hasUpcomingOverrides = [...overrides.keys()].some(d => d >= today)
   const first = athlete?.full_name?.split(' ')[0] || ''
 
   const pick = week.find(d => d.date === day) || week[0]
   const nameOf = wid => (wid ? names[wid] || 'Workout' : '')
-  const titleOf = d => d.log ? nameOf(d.log.workout_id) || d.log.workouts?.name : d.kind === 'rest' ? (d.dayType === 'recovery' ? 'Recovery' : 'Rest') : (nameOf(d.workoutId) || (d.source === 'free' ? 'Any workout' : d.dayType === 'recovery' ? 'Recovery' : 'Rest'))
+  const titleOf = d => d.log ? d.log.completion_snapshot?.workout_name || d.log.workouts?.name || nameOf(d.log.workout_id) || 'Workout' : d.kind === 'rest' ? (d.dayType === 'recovery' ? 'Recovery' : 'Rest') : (nameOf(d.workoutId) || (d.source === 'free' ? 'Any workout' : d.dayType === 'recovery' ? 'Recovery' : 'Rest'))
 
   function gotoWeek(next) {
     setOffset(next)
@@ -160,7 +159,7 @@ export default function AthleteHub() {
   }
 
   // ── adjust the week ──
-  const editable = adjusting && pick && pick.status !== 'done' && pick.date >= today
+  const editable = adjusting && pick && !pick.log && pick.date >= today
   const pendingForDay = pending[pick?.date]
   function setType(type) {
     const keepW = pick.workoutId || workoutOptions[0]?.id || null
@@ -281,7 +280,7 @@ export default function AthleteHub() {
   )
 
   const sub = (pick.adjusted ? 'Adjusted for ' + first + '. ' : '') + ({
-    done: `Completed and logged by ${first}`, missed: 'Due, nothing was logged', due: 'Due today, nothing logged yet', scheduled: `Scheduled for ${first}`,
+    done: `Scheduled workout logged by ${first}`, different: 'Another workout was logged', logged: 'Workout logged outside the scheduled training', missed: 'Due, nothing was logged', due: 'Due today, nothing logged yet', scheduled: `Scheduled for ${first}`,
     optional: 'Optional: counts toward the streak, never breaks it', rest: 'Rest day, no session scheduled',
   })[pick.status]
 
@@ -331,6 +330,7 @@ export default function AthleteHub() {
             </div>
           </div>
 
+          {pick.status === 'different' && <p style={{ fontSize: 13, color: 'var(--mu2)' }}>Scheduled: {nameOf(pick.workoutId)}. The logged workout stays in history but does not count toward this scheduled session.</p>}
           {pick.log && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {!pick.log.completion_snapshot && pick.log.exercises_total > 0 && <Chip tone="text">Main exercises {pick.log.exercises_completed}/{pick.log.exercises_total}</Chip>}
@@ -361,8 +361,8 @@ export default function AthleteHub() {
               )}
             </div>
           )}
-          {adjusting && pick.status === 'done' && <p style={{ fontSize: 13, color: 'var(--mu2)' }}>{first} already logged this day, so it stays as recorded.</p>}
-          {showList && <WorkoutList workoutId={pick.workoutId || pick.log?.workout_id} />}
+          {adjusting && pick.log && <p style={{ fontSize: 13, color: 'var(--mu2)' }}>{first} already logged this day, so it stays as recorded.</p>}
+          {showList && <WorkoutList workoutId={pick.log?.workout_id || pick.workoutId} />}
         </div>
       </div>
     </Card>
@@ -383,7 +383,7 @@ export default function AthleteHub() {
             <div style={{ width: 40, flexShrink: 0 }}><Label>{f.completed_date ? new Date(f.completed_date + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short' }) : ''}</Label></div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 14, fontWeight: 600 }}>
-                {f.workouts?.name || 'Workout'}{fl && <Chip tone={fl.tone}>{fl.label}</Chip>}{f.rpe && <Chip mono>RPE {f.rpe}</Chip>}
+                {f.completion_snapshot?.workout_name || f.workouts?.name || 'Workout'}{fl && <Chip tone={fl.tone}>{fl.label}</Chip>}{f.rpe && <Chip mono>RPE {f.rpe}</Chip>}
               </div>
               <p style={{ fontSize: 13.5, color: f.notes ? 'var(--mu2)' : 'var(--mu)', marginTop: 4, lineHeight: 1.5 }}>{f.notes ? `"${f.notes}"` : 'No note'}</p>
               {reply && <p style={{ fontSize: 13, marginTop: 8, padding: '8px 10px', borderRadius: 10, background: 'var(--s2)', lineHeight: 1.5 }}><span style={{ display: 'block', fontSize: 11.5, color: 'var(--mu)', marginBottom: 2 }}>You replied in-app</span>{reply.body}</p>}
@@ -410,7 +410,7 @@ export default function AthleteHub() {
           {progress && (
             <div style={{ marginTop: 12 }}>
               <div style={{ height: 6, borderRadius: 3, background: 'var(--br)' }}><div style={{ width: `${Math.min(100, progress.total ? (progress.done / progress.total) * 100 : 0)}%`, height: '100%', borderRadius: 3, background: 'var(--ac)' }} /></div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--mu2)', marginTop: 6 }}><span>Week {progress.week} of {program.duration_weeks}</span><span>{progress.done} of {progress.total} sessions</span></div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--mu2)', marginTop: 6 }}><span>Week {progress.week} of {program.duration_weeks}</span><span>{progress.done} of {progress.total} scheduled sessions</span></div>
             </div>
           )}
         </>
