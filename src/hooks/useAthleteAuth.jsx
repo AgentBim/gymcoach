@@ -1,5 +1,6 @@
 import { useState, useEffect, createContext, useContext, useCallback } from 'react'
 import { supabase } from '../lib/supabase'
+import { ATHLETE_PORTAL_PROFILE } from '../lib/athleteProfile'
 import { finishPendingAthleteInvite, PENDING_INVITE_KEY } from '../lib/athleteInvite'
 
 const AthleteAuthContext = createContext(null)
@@ -31,7 +32,7 @@ export function AthleteAuthProvider({ children }) {
   }, [])
 
   async function fetchAthlete(userId) {
-    const { data } = await supabase.from('athletes').select('*').eq('user_id', userId).single()
+    const { data } = await supabase.from('athletes').select(ATHLETE_PORTAL_PROFILE).eq('user_id', userId).single()
     setAthlete(data)
     setLoading(false)
   }
@@ -62,7 +63,7 @@ export function AthleteAuthProvider({ children }) {
       token,
       email: data.user.email,
       claim: (inviteToken, accountEmail) => supabase.rpc('claim_athlete_invite', { p_invite_token: inviteToken, p_email: accountEmail }),
-      findAthlete: () => supabase.from('athletes').select('*').eq('user_id', data.user.id).single(),
+      findAthlete: () => supabase.from('athletes').select(ATHLETE_PORTAL_PROFILE).eq('user_id', data.user.id).single(),
       clear: () => { try { localStorage.removeItem(PENDING_INVITE_KEY) } catch { /* Linking already succeeded. */ } },
     })
     if (linked.athlete) {

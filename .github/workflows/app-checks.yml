@@ -18,6 +18,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
       - run: npm run test:athlete-completion
+      - run: node scripts/test-athlete-profile-privacy.mjs
       - run: node scripts/media/test-test-upload-bridge.mjs
       - run: npm run build
       - name: Build opt-in Legs configuration
