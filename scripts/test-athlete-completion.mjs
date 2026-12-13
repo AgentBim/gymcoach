@@ -207,6 +207,8 @@ try {
   })
   await check('renewing an expired standalone assignment keeps history and rotates its share token', async () => {
     await asRole('postgres')
+    // The minimal completion baseline predates the workout archive column used on live main.
+    await db.exec('alter table public.workouts add column if not exists archived_at timestamptz')
     const migration = (await readdir(path.join(repo, 'supabase/migrations'))).find(name => name.endsWith('_assign_standalone_workout.sql'))
     await db.exec(await readFile(path.join(repo, 'supabase/migrations', migration), 'utf8'))
     const readAssignment = async () => (await query(
