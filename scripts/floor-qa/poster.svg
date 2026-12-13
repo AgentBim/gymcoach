@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 768">
+<rect width="576" height="768" fill="#e9f1e7"/>
+<path d="M80 545h416M132 488h112l138-85 38 86h45" fill="none" stroke="#306348" stroke-width="22" stroke-linecap="round"/>
+<circle cx="113" cy="468" r="24" fill="#306348"/>
+<text x="288" y="660" text-anchor="middle" font-family="sans-serif" font-size="28" fill="#28543d">Fictional demo poster</text>
+</svg>
