@@ -7,6 +7,7 @@ import WorkoutCompletionReview from '../components/WorkoutCompletionReview'
 import { CollectionStatus } from '../components/CollectionLoading'
 import { templatesFor } from '../lib/templates'
 import { supabase } from '../lib/supabase'
+import { coachNotes, loadCoachAthlete } from '../lib/athleteProfile'
 import { useAuth } from '../hooks/useAuth'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useWorkoutPreview } from '../lib/useWorkoutPreview'
@@ -76,7 +77,7 @@ export default function AthleteHub() {
 
   const load = useCallback(async () => {
     if (!user) return
-    const { data: a } = await supabase.from('athletes').select('*').eq('id', id).single()
+    const { data: a } = await loadCoachAthlete(supabase, id, user.id)
     if (!a) { setLoading(false); return }
     const [progRes, daysRes, ovRes, fbRes, asRes, woRes, msgRes] = await Promise.all([
       supabase.from('programs').select('id, name, duration_weeks').eq('coach_id', user.id).order('name'),
@@ -216,8 +217,9 @@ export default function AthleteHub() {
   // ── portal ──
   async function invite() {
     const token = crypto.randomUUID()
-    const { data } = await supabase.from('athletes').update({ invite_token: token, invite_sent_at: new Date().toISOString() }).eq('id', id).select().single()
-    if (data) setAthlete(data)
+    const { data, error: failure } = await supabase.from('athletes').update({ invite_token: token, invite_sent_at: new Date().toISOString() }).eq('id', id).select('invite_token').single()
+    if (failure || !data) { setToast('Could not create the invite. Please try again.'); return }
+    setAthlete(previous => ({ ...previous, invite_token: data.invite_token }))
   }
   function copyInvite() {
     navigator.clipboard.writeText(`${window.location.origin}/athlete/invite/${athlete.invite_token}`)
@@ -230,13 +232,19 @@ export default function AthleteHub() {
     setBusy(false)
     setDialog(null)
     if (e) { setToast(e.message); return }
-    if (data) setAthlete(data)
+    if (data) setAthlete(previous => ({ ...previous, user_id: null, email: null, invite_token: data.invite_token }))
     setToast('Portal access reset. Send a fresh invite link.')
   }
   async function removeAssignment(a) {
-    await supabase.from('workout_assignments').delete().eq('id', a.id)
-    setToast(`Removed ${a.workouts?.name}`)
-    load()
+    try {
+      const { data, error: failure } = await supabase.from('workout_assignments')
+        .delete().eq('id', a.id).eq('athlete_id', id).select('id').single()
+      if (failure || !data) throw new Error('Remove failed')
+      setToast(`Removed ${a.workouts?.name || 'workout assignment'}`)
+      load()
+    } catch {
+      setToast('Could not remove the assignment. Please try again.')
+    }
   }
   function copyLink(a) {
     navigator.clipboard.writeText(`${window.location.origin}/share/${a.assignment_token}`)
@@ -517,10 +525,10 @@ export default function AthleteHub() {
             {!isMobile && trendCard}
             {extrasCard}
             {portalCard}
-            {athlete.notes && (
+            {coachNotes(athlete) && (
               <Card style={{ padding: 16 }}>
-                <Label style={{ marginBottom: 6 }}>Notes</Label>
-                <p style={{ fontSize: 13.5, lineHeight: 1.6 }}>{athlete.notes}</p>
+                <Label style={{ marginBottom: 6 }}>Private coach notes</Label>
+                <p style={{ fontSize: 13.5, lineHeight: 1.6 }}>{coachNotes(athlete)}</p>
               </Card>
             )}
           </div>

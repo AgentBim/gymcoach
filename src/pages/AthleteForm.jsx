@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import { coachNotes, loadCoachAthlete } from '../lib/athleteProfile'
 import { useAuth } from '../hooks/useAuth'
 import Layout from '../components/Layout'
 
@@ -19,29 +20,51 @@ export default function AthleteForm() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  useEffect(() => { if (isEdit) fetchAthlete() }, [id])
+  const [loadedId, setLoadedId] = useState(null)
+  const [loading, setLoading] = useState(isEdit)
+  const [attempt, setAttempt] = useState(0)
+  const ready = !isEdit || loadedId === id
 
-  async function fetchAthlete() {
-    const { data } = await supabase.from('athletes').select('*').eq('id', id).single()
-    if (data) {
-      setFullName(data.full_name)
-      setGroup(data.group_name || '')
-      setLevel(data.level || '')
-      setNotes(data.notes || '')
-    }
-  }
+  useEffect(() => {
+    if (!isEdit || !user?.id) return
+    let cancelled = false
+    setLoadedId(null)
+    setLoading(true)
+    setError('')
+    loadCoachAthlete(supabase, id, user.id).then(({ data, error: failure }) => {
+      if (cancelled) return
+      if (failure || !data) {
+        setError('Could not load this athlete. Your roster and notes haven’t changed.')
+      } else {
+        setFullName(data.full_name)
+        setGroup(data.group_name || '')
+        setLevel(data.level || '')
+        setNotes(coachNotes(data))
+        setLoadedId(id)
+      }
+    }).catch(() => {
+      if (!cancelled) setError('Could not load this athlete. Your roster and notes haven’t changed.')
+    }).finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [id, isEdit, user?.id, attempt])
 
   async function save() {
+    if (!ready || saving) return
     if (!fullName.trim()) { setError('Name is required'); return }
     setSaving(true)
     setError('')
-    const payload = { full_name: fullName.trim(), group_name: group.trim() || null, level: level || null, notes: notes.trim() || null, coach_id: user.id }
-    if (isEdit) {
-      await supabase.from('athletes').update(payload).eq('id', id)
-    } else {
-      await supabase.from('athletes').insert(payload)
+    try {
+      const { data, error: failure } = await supabase.rpc('save_coach_athlete_profile', {
+        p_athlete_id: id || null, p_full_name: fullName, p_group_name: group,
+        p_level: level, p_notes: notes,
+      })
+      if (failure || !data) throw new Error('Save failed')
+      navigate(isEdit ? `/athletes/${id}` : '/athletes')
+    } catch {
+      setError('Could not save this athlete. Your changes are still here. Please try again.')
+    } finally {
+      setSaving(false)
     }
-    navigate(isEdit ? `/athletes/${id}` : '/athletes')
   }
 
   async function remove() {
@@ -61,7 +84,12 @@ export default function AthleteForm() {
           <h1 style={{ fontSize: 20, fontWeight: 700 }}>{isEdit ? 'Edit athlete' : 'Add athlete'}</h1>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {!ready ? (
+          <div>
+            <p role={loading ? 'status' : 'alert'}>{loading ? 'Loading athlete…' : error || 'Loading athlete…'}</p>
+            {!loading && error && <button type="button" onClick={() => setAttempt(n => n + 1)}>Try again</button>}
+          </div>
+        ) : <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div>
             <div style={{ fontSize: 11, color: 'var(--mu)', marginBottom: 5 }}>Full name *</div>
             <input style={inp} value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Aaliyah Johnson" />
@@ -82,16 +110,16 @@ export default function AthleteForm() {
           </div>
 
           <div>
-            <div style={{ fontSize: 11, color: 'var(--mu)', marginBottom: 5 }}>Notes</div>
+            <div style={{ fontSize: 11, color: 'var(--mu)', marginBottom: 5 }}>Private coach notes</div>
             <textarea value={notes} onChange={e => setNotes(e.target.value)} placeholder="Injury history, focus areas, goals..."
               style={{ ...inp, height: 80, resize: 'none', lineHeight: 1.5 }} />
           </div>
 
-          {error && <p style={{ fontSize: 12, color: '#E2695A' }}>{error}</p>}
+          {error && <p role="alert" style={{ fontSize: 12, color: '#E2695A' }}>{error}</p>}
 
           <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
             <button onClick={() => navigate('/athletes')} style={{ flex: 1, background: 'transparent', border: '1px solid var(--br)', borderRadius: 10, color: 'var(--mu)', padding: 12, fontSize: 13, cursor: 'pointer', minHeight: 46 }}>Cancel</button>
-            <button onClick={save} disabled={saving} style={{ flex: 2, background: 'var(--ac)', color: 'var(--ac-ink)', border: 'none', borderRadius: 10, padding: 12, fontSize: 14, fontWeight: 700, cursor: 'pointer', opacity: saving ? 0.7 : 1, minHeight: 46 }}>
+            <button onClick={save} disabled={!ready || saving} style={{ flex: 2, background: 'var(--ac)', color: 'var(--ac-ink)', border: 'none', borderRadius: 10, padding: 12, fontSize: 14, fontWeight: 700, cursor: 'pointer', opacity: saving ? 0.7 : 1, minHeight: 46 }}>
               {saving ? 'Saving...' : isEdit ? 'Update athlete' : 'Add to roster'}
             </button>
           </div>
@@ -100,7 +128,7 @@ export default function AthleteForm() {
               Remove athlete
             </button>
           )}
-        </div>
+        </div>}
       </div>
     </Layout>
   )
