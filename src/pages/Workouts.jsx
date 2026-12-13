@@ -8,6 +8,7 @@ import PlanTabs from '../components/PlanTabs'
 import { CollectionSkeleton, CollectionStatus } from '../components/CollectionLoading'
 import { useCollectionLoad } from '../hooks/useCollectionLoad'
 import AssignModal from '../components/AssignModal'
+import { assignmentIsActive } from '../lib/workoutAssignmentStatus'
 import WorkoutPreviewPanel from '../components/WorkoutPreviewPanel'
 import { SelectionBar, ConfirmDeleteSheet, Toast } from '../components/BulkDelete'
 import { describeSelection, fetchWorkoutImpact, workoutDeletePlan } from '../lib/bulkDelete'
@@ -56,7 +57,7 @@ export default function Workouts() {
   const loadWorkouts = useCallback(async signal => {
     const [wRes, pwRes] = await Promise.all([
       supabase.from('workouts')
-        .select('*, workout_exercises(exercise_id, exercises(muscle_group)), workout_assignments(id, athlete_id, assignment_token, revoked_at, athletes(full_name)), workout_feedback(id, submitted_at)')
+        .select('*, workout_exercises(exercise_id, exercises(muscle_group)), workout_assignments(id, athlete_id, assignment_token, revoked_at, expires_at, athletes(full_name)), workout_feedback(id, submitted_at)')
         .eq('coach_id', user.id)
         .eq('program_generated', false)
         .is('archived_at', null)
@@ -184,7 +185,7 @@ export default function Workouts() {
   ]
 
   const assignedCell = w => {
-    const names = (w.workout_assignments || []).map(a => a.athletes?.full_name || '').filter(Boolean)
+    const names = (w.workout_assignments || []).filter(a => assignmentIsActive(a)).map(a => a.athletes?.full_name || '').filter(Boolean)
     return names.length ? (
       <button type="button" onClick={() => setAssign({ workout: w, mode: 'assign' })} aria-label={`Edit who ${w.name} is assigned to`}
         style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: isMobile ? 44 : 36, background: 'none', border: 'none', color: 'var(--mu2)', fontSize: 12.5, cursor: 'pointer', padding: 0 }}>
