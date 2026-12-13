@@ -205,6 +205,41 @@ try {
     await denied(() => send(completion, id(27)), /prescription changed/)
     assert.equal(await send(completion, submission), feedbackId)
   })
+  await check('renewing an expired standalone assignment keeps history and rotates its share token', async () => {
+    await asRole('postgres')
+    // The minimal completion baseline predates the workout archive column used on live main.
+    await db.exec('alter table public.workouts add column if not exists archived_at timestamptz')
+    const migration = (await readdir(path.join(repo, 'supabase/migrations'))).find(name => name.endsWith('_assign_standalone_workout.sql'))
+    await db.exec(await readFile(path.join(repo, 'supabase/migrations', migration), 'utf8'))
+    const readAssignment = async () => (await query(
+      'select id, assignment_token, expires_at, revoked_at, expires_at > now() as active from public.workout_assignments where workout_id=$1 and athlete_id=$2',
+      [workout, athlete],
+    ))[0]
+    await db.query("update public.workout_assignments set expires_at=now()-interval '1 day' where id=$1", [assignment])
+    const before = await readAssignment()
+    assert.equal(before.active, false)
+    await asRole('authenticated', coach)
+    const assign = () => query('select public.assign_standalone_workout($1::uuid,$2::uuid[])', [workout, [athlete]])
+    await assign()
+    const renewed = await readAssignment()
+    assert.equal(renewed.id, assignment)
+    assert.equal(renewed.active, true)
+    assert.equal(renewed.revoked_at, null)
+    assert.match(renewed.assignment_token, /^[a-f0-9]{64}$/)
+    assert.notEqual(renewed.assignment_token, before.assignment_token)
+    assert.equal(await scalar('select count(*)::int from public.workout_assignments where assignment_token=$1', [before.assignment_token]), 0)
+    await assign()
+    assert.deepEqual(await readAssignment(), renewed)
+    assert.equal(await scalar('select count(*)::int from public.workout_feedback where id=$1', [feedbackId]), 1)
+
+    // An explicit new assignment after revocation likewise gets a fresh link.
+    await db.query('update public.workout_assignments set revoked_at=now() where id=$1', [assignment])
+    await assign()
+    const reassigned = await readAssignment()
+    assert.equal(reassigned.id, assignment)
+    assert.equal(reassigned.revoked_at, null)
+    assert.notEqual(reassigned.assignment_token, renewed.assignment_token)
+  })
   console.log(`Verified ${checks} completion contract checks with real Postgres execution and RLS.`)
 } finally {
   await db.close()
