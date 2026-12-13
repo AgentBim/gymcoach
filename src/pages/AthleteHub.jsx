@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import Layout from '../components/Layout'
 import AssignWorkoutDialog from '../components/AssignWorkoutDialog'
+import { assignmentIsActive } from '../lib/workoutAssignmentStatus'
 import ComposeDialog from '../components/ComposeDialog'
 import WorkoutCompletionReview from '../components/WorkoutCompletionReview'
 import { CollectionStatus } from '../components/CollectionLoading'
@@ -87,7 +88,7 @@ export default function AthleteHub() {
       supabase.from('workout_feedback')
         .select('id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, completion_snapshot, workouts(id, name)')
         .eq('athlete_id', id).order('submitted_at', { ascending: false }),
-      supabase.from('workout_assignments').select('id, assigned_at, assignment_token, workouts(id, name)').eq('athlete_id', id).is('revoked_at', null).order('assigned_at', { ascending: false }),
+      supabase.from('workout_assignments').select('id, assigned_at, expires_at, revoked_at, assignment_token, workouts(id, name)').eq('athlete_id', id).is('revoked_at', null).order('assigned_at', { ascending: false }),
       supabase.from('workouts').select('id, name').eq('coach_id', user.id).eq('program_generated', false).is('archived_at', null).order('name'),
       supabase.from('messages').select('id, sender, body, created_at, unsent_at').eq('athlete_id', id).eq('sender', 'coach').is('unsent_at', null).order('created_at'),
     ])
@@ -239,6 +240,7 @@ export default function AthleteHub() {
     load()
   }
   function copyLink(a) {
+    if (!assignmentIsActive(a) || !a.assignment_token) return
     navigator.clipboard.writeText(`${window.location.origin}/share/${a.assignment_token}`)
     setToast('Athlete link copied')
   }
@@ -452,8 +454,10 @@ export default function AthleteHub() {
       {assignments.map(a => (
         <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, borderTop: '1px solid var(--br)' }}>
           <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.workouts?.name}</span>
-          <span style={{ fontSize: 12, color: 'var(--mu)' }}>Assigned {fmtMonthDay(a.assigned_at.slice(0, 10))}</span>
-          <button type="button" aria-label={`Copy link for ${a.workouts?.name}`} onClick={() => copyLink(a)} style={iconBtn}><Icon name="link" size={15} /></button>
+          {assignmentIsActive(a) ? <>
+            <span style={{ fontSize: 12, color: 'var(--mu)' }}>Assigned {fmtMonthDay(a.assigned_at.slice(0, 10))}</span>
+            <button type="button" aria-label={`Copy link for ${a.workouts?.name}`} onClick={() => copyLink(a)} style={iconBtn}><Icon name="link" size={15} /></button>
+          </> : <span style={{ fontSize: 12, color: 'var(--mu2)' }}>Expired · reassign</span>}
           <button type="button" aria-label={`Remove ${a.workouts?.name}`} onClick={() => removeAssignment(a)} style={iconBtn}><Icon name="close" size={15} /></button>
         </div>
       ))}

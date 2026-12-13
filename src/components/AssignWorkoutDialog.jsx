@@ -18,8 +18,9 @@ export default function AssignWorkoutDialog({ athletes, coachId, onClose, onDone
   async function confirm() {
     setSaving(true)
     setError('')
-    const { error: e } = await supabase.from('workout_assignments')
-      .upsert(athletes.map(a => ({ workout_id: pick.id, athlete_id: a.id, coach_id: coachId, revoked_at: null })), { onConflict: 'workout_id,athlete_id' })
+    const { error: e } = await supabase.rpc('assign_standalone_workout', {
+      p_workout_id: pick.id, p_athlete_ids: athletes.map(a => a.id),
+    })
     setSaving(false)
     if (e) { setError(e.message); return }
     onDone(`${pick.name} assigned to ${athletes.length} athlete${athletes.length === 1 ? '' : 's'}`)
@@ -27,7 +28,7 @@ export default function AssignWorkoutDialog({ athletes, coachId, onClose, onDone
   }
 
   return (
-    <Dialog title="Assign a workout" subtitle={`To ${athletes.map(a => a.full_name).join(', ')}. They see it in their portal today.`} onClose={onClose} busy={saving}
+    <Dialog title="Assign a workout" subtitle={`To ${athletes.map(a => a.full_name).join(', ')}. New and expired assignments become available in the athlete portal. Active assignments stay as they are.`} onClose={onClose} busy={saving}
       footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={confirm} disabled={!pick || saving}>{saving ? 'Assigning…' : 'Assign'}</Button></>}>
       <div role="radiogroup" aria-label="Workout" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {workouts && workouts.length === 0 && <EmptyState>No workouts yet. Build one under Plan.</EmptyState>}
