@@ -10,7 +10,6 @@ import { hydrateExerciseMedia } from '../lib/exerciseMedia'
 import UnsavedChanges from '../components/UnsavedChanges'
 import { CollectionSkeleton, CollectionStatus } from '../components/CollectionLoading'
 import { useCollectionLoad } from '../hooks/useCollectionLoad'
-import AIGeneratorModal from '../components/AIGeneratorModal'
 import GenerateWorkoutDialog from '../components/GenerateWorkoutDialog'
 import { MUSCLE_COLORS } from '../lib/theme'
 import { Button, Card, Chip, Dialog, EmptyState, Icon, Label, Pill, PillRow, SearchBox, UndoToast } from '../components/ui'
@@ -100,7 +99,6 @@ export default function WorkoutBuilder() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [fillOpen, setFillOpen] = useState(false)
-  const [showAI, setShowAI] = useState(false)
   const [showGenerator, setShowGenerator] = useState(false)
   const fillTrigger = useRef(null)
   const [libOpen, setLibOpen] = useState(false)
@@ -210,11 +208,6 @@ export default function WorkoutBuilder() {
     setSnapshot(null)
     touch(() => setSelected(items => [...items, ...added.filter(ex => !items.some(it => it.exercise.id === ex.id)).map(toItem)]))
     setToast('Added ' + added.length + ' exercise' + (added.length === 1 ? '' : 's') + '. Save the workout to keep your changes.')
-  }
-  function onAI({ name: aiName, exercises, prehab: aiPrehab }) {
-    setSnapshot({ selected, prehab })
-    touch(() => { if (aiName) setName(aiName); setSelected(exercises); setPrehab(aiPrehab); setIsAi(true) })
-    setToast('Filled from the AI generator.')
   }
   function undo() {
     touch(() => { setSelected(snapshot.selected); setPrehab(snapshot.prehab) })
@@ -381,7 +374,6 @@ export default function WorkoutBuilder() {
           <div onClick={() => setFillOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 40 }} />
           <div role="menu" aria-label="Quick fill" style={{ position: 'absolute', right: 0, top: 42, width: 290, zIndex: 41, background: 'var(--s2)', border: '1px solid var(--br2)', borderRadius: 10, padding: 4, boxShadow: '0 12px 32px rgba(0,0,0,.45)' }}>
             {[['Generate by body part', 'Pick body parts and the exercise count', () => { fillTrigger.current?.querySelector('button')?.focus(); setFillOpen(false); setShowGenerator(true) }],
-              ['Generate with AI', 'Describe the session, it picks from your library', () => { setFillOpen(false); setShowAI(true) }],
               ['Randomize', '6 exercises, balanced across muscle groups', randomize]].map(([t, sub, fn]) => (
               <button key={t} type="button" role="menuitem" onClick={fn} style={{ width: '100%', textAlign: 'left', padding: '10px 12px', border: 'none', borderRadius: 8, background: 'transparent', color: 'var(--tx)', cursor: 'pointer' }}>
                 <span style={{ display: 'block', fontSize: 14, fontWeight: 600 }}>{t}</span><span style={{ display: 'block', fontSize: 12, color: 'var(--mu2)', marginTop: 2 }}>{sub}</span>
@@ -462,7 +454,6 @@ export default function WorkoutBuilder() {
       )}
 
       {showGenerator && <GenerateWorkoutDialog pool={allExercises} existingIds={inWorkout} onClose={() => setShowGenerator(false)} onAdd={addGenerated} />}
-      {showAI && <AIGeneratorModal allExercises={allExercises} onClose={() => setShowAI(false)} onResult={onAI} />}
       {toast && <UndoToast bottomOffset={isPhone ? 'calc(135px + env(safe-area-inset-bottom))' : isMobile ? '76px' : undefined} message={toast} onUndo={snapshot ? undo : undefined} onClose={() => { setToast(''); setSnapshot(null) }} />}
     </Layout>
   )
