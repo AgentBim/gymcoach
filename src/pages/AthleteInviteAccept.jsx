@@ -11,6 +11,7 @@ export default function AthleteInviteAccept() {
   const [athlete, setAthlete] = useState(null)
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
+  const [wrongPortal, setWrongPortal] = useState(false)
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -33,9 +34,14 @@ export default function AthleteInviteAccept() {
     // to their roster row.
     const { data: { session } } = await supabase.auth.getSession()
     if (session) {
-      await supabase.rpc('claim_athlete_invite', { p_invite_token: token, p_email: session.user.email })
+      const { error: claimError } = await supabase.rpc('claim_athlete_invite', { p_invite_token: token, p_email: session.user.email })
       const { data: athleteRow } = await supabase.from('athletes').select('id').eq('user_id', session.user.id).single()
       if (athleteRow) { navigate('/athlete'); return }
+      if (/registered as a coach/i.test(claimError?.message || '')) {
+        setWrongPortal(true)
+        setLoading(false)
+        return
+      }
       // Claim failed and this session isn't linked to any athlete row —
       // genuinely invalid/expired/already-used-by-someone-else link.
       setNotFound(true)
@@ -137,6 +143,13 @@ export default function AthleteInviteAccept() {
     </AuthShell>
   )
 
+  if (wrongPortal) return (
+    <AuthShell side="athlete" eyebrow="Invite" title="You’re signed in as a coach">
+      <AuthMessage>Your coach profile hasn’t changed. Sign out and reopen this invite using your athlete account.</AuthMessage>
+      <AuthLinkButton onClick={async () => { await supabase.auth.signOut(); window.location.reload() }}>Sign out and reopen invite</AuthLinkButton>
+    </AuthShell>
+  )
+
   if (notFound) return (
     <AuthShell side="athlete" eyebrow="Invite" title="Invite not found" subtitle="This link is invalid or has already been used. Ask your coach for a new one."
       footer={<Link to="/athlete/login" style={{ color: 'var(--ac)', fontWeight: 600 }}>Already have a login? Log in →</Link>}>
@@ -167,3 +180,4 @@ export default function AthleteInviteAccept() {
     </AuthShell>
   )
 }
+
