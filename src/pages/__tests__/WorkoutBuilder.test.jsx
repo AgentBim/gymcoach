@@ -10,7 +10,6 @@ vi.mock('../../lib/supabase', () => ({ supabase: api }))
 vi.mock('../../hooks/useAuth', () => ({ useAuth: () => ({ user: { id: 'coach' } }) }))
 vi.mock('../../lib/exerciseMedia', () => ({ hydrateExerciseMedia: async rows => rows }))
 vi.mock('../../components/ExerciseMedia', () => ({ default: () => null }))
-vi.mock('../../components/AIGeneratorModal', () => ({ default: () => null }))
 vi.mock('../../components/Layout', () => ({ default: ({ children }) => <main>{children}</main> }))
 import { WorkoutBuilderRoute } from '../WorkoutBuilder'
 
