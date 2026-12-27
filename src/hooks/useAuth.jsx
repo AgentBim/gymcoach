@@ -7,6 +7,9 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [coach, setCoach] = useState(null)
   const [loading, setLoading] = useState(true)
+  // Set when the coach chose to sign out, so the next person to log in isn't
+  // sent back to the page this one was on.
+  const [signedOut, setSignedOut] = useState(false)
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -17,7 +20,7 @@ export function AuthProvider({ children }) {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setUser(session?.user ?? null)
-      if (session?.user) fetchCoach(session.user.id)
+      if (session?.user) { setSignedOut(false); fetchCoach(session.user.id) }
       else { setCoach(null); setLoading(false) }
     })
 
@@ -67,11 +70,14 @@ export function AuthProvider({ children }) {
   }
 
   async function signOut() {
-    await supabase.auth.signOut()
+    setSignedOut(true)
+    const { error } = await supabase.auth.signOut()
+    if (error) setSignedOut(false)
+    return { error }
   }
 
   return (
-    <AuthContext.Provider value={{ user, coach, loading, signUp, signIn, signOut }}>
+    <AuthContext.Provider value={{ user, coach, loading, signedOut, signUp, signIn, signOut }}>
       {children}
     </AuthContext.Provider>
   )

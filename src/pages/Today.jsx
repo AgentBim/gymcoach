@@ -9,6 +9,7 @@ import { todayLocal } from '../lib/streaks'
 import { feelOf } from '../lib/rosterStatus'
 import { mondayOfStr } from '../lib/dates'
 import ComposeDialog from '../components/ComposeDialog'
+import { AccountButton } from '../components/CoachAccount'
 import { CollectionStatus } from '../components/CollectionLoading'
 import { templatesFor } from '../lib/templates'
 import { completionSummary } from '../lib/workoutCompletion'
@@ -110,13 +111,14 @@ export default function Today() {
 
   const header = isMobile ? (
     <header style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
-      <div>
+      <div style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
         <Label style={{ marginBottom: 4 }}>{dateLabel}</Label>
         <h1 style={{ fontFamily: 'var(--font-head)', fontSize: 32, fontWeight: 800, lineHeight: 1.05 }}>{greeting()}, {first}</h1>
       </div>
       <Link to="/athletes" aria-label="Search athletes" style={{ width: 44, height: 44, display: 'grid', placeItems: 'center', borderRadius: 12, border: '1px solid var(--br2)', color: 'var(--mu2)', flexShrink: 0 }}>
         <Icon name="search" size={20} />
       </Link>
+      <AccountButton />
     </header>
   ) : (
     <header style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12 }}>
@@ -149,28 +151,32 @@ export default function Today() {
       {needs.map(({ row, reason }) => {
         const done = !!sent[row.athlete.id]
         return (
-          <div key={row.athlete.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px', borderTop: '1px solid var(--br)', flexWrap: isMobile ? 'wrap' : 'nowrap', opacity: done ? 0.75 : 1 }}>
-            <Avatar name={row.athlete.full_name} size={isMobile ? 40 : 36} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
-                {row.athlete.full_name}
-                {reason.badge && <Chip mono>{reason.badge}</Chip>}
+          <div key={row.athlete.id} style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'stretch' : 'center', gap: 12, padding: '12px 16px', borderTop: '1px solid var(--br)', opacity: done ? 0.75 : 1 }}>
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 12 }}>
+              <Avatar name={row.athlete.full_name} size={isMobile ? 40 : 36} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 14, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{row.athlete.full_name}</span>
+                  {reason.badge && <Chip mono>{reason.badge}</Chip>}
+                </div>
+                <div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 2, lineHeight: 1.4 }}>{reason.reason}</div>
               </div>
-              <div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 2, lineHeight: 1.4 }}>{reason.reason}</div>
             </div>
-            {done ? (
-              <>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: '#4FB88A', fontWeight: 600 }}><Icon name="check" size={16} />Sent in-app</span>
-                <Button size="sm" onClick={() => unsend(row.athlete.id)}>Unsend</Button>
-              </>
-            ) : (
-              <>
-                <Button size="sm" onClick={() => setCompose({ row, reason })}>{ACTION_FOR[reason.kind]}</Button>
-                {SECOND_FOR[reason.kind] && (
-                  <Link to={`/athletes/${row.athlete.id}`} style={{ minHeight: isMobile ? 44 : 32, padding: '0 14px', borderRadius: 8, display: 'inline-flex', alignItems: 'center', fontSize: 13, fontWeight: 600, border: `1px solid ${reason.kind === 'note' ? 'var(--ac)' : 'var(--br2)'}`, background: reason.kind === 'note' ? 'var(--ac)' : 'transparent', color: reason.kind === 'note' ? 'var(--ac-ink)' : 'var(--tx)' }}>{SECOND_FOR[reason.kind]}</Link>
-                )}
-              </>
-            )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? 8 : 12, flexShrink: 0, paddingLeft: isMobile ? 52 : 0 }}>
+              {done ? (
+                <>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: '#4FB88A', fontWeight: 600 }}><Icon name="check" size={16} />Sent in-app</span>
+                  <Button size="sm" onClick={() => unsend(row.athlete.id)}>Unsend</Button>
+                </>
+              ) : (
+                <>
+                  <Button size="sm" onClick={() => setCompose({ row, reason })}>{ACTION_FOR[reason.kind]}</Button>
+                  {SECOND_FOR[reason.kind] && (
+                    <Link to={`/athletes/${row.athlete.id}`} style={{ minHeight: isMobile ? 44 : 32, padding: '0 14px', borderRadius: 8, display: 'inline-flex', alignItems: 'center', fontSize: 13, fontWeight: 600, border: `1px solid ${reason.kind === 'note' ? 'var(--ac)' : 'var(--br2)'}`, background: reason.kind === 'note' ? 'var(--ac)' : 'transparent', color: reason.kind === 'note' ? 'var(--ac-ink)' : 'var(--tx)' }}>{SECOND_FOR[reason.kind]}</Link>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         )
       })}
