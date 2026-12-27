@@ -88,7 +88,7 @@ export default function AthleteHub() {
       supabase.from('workout_feedback')
         .select('id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, completion_snapshot, workouts(id, name)')
         .eq('athlete_id', id).order('submitted_at', { ascending: false }),
-      supabase.from('workout_assignments').select('id, assigned_at, assignment_token, workouts(id, name)').eq('athlete_id', id).is('revoked_at', null).order('assigned_at', { ascending: false }),
+      supabase.from('workout_assignments').select('id, assigned_at, assignment_token, workouts(id, name)').eq('athlete_id', id).is('revoked_at', null).gt('expires_at', new Date().toISOString()).order('assigned_at', { ascending: false }),
       supabase.from('workouts').select('id, name').eq('coach_id', user.id).eq('program_generated', false).is('archived_at', null).order('name'),
       supabase.from('messages').select('id, sender, body, created_at, unsent_at').eq('athlete_id', id).eq('sender', 'coach').is('unsent_at', null).order('created_at'),
     ])

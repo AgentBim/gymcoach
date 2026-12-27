@@ -2,22 +2,17 @@ import { createContext, useCallback, useContext, useEffect, useMemo } from 'reac
 import { supabase } from '../lib/supabase'
 import { computeBestStreak, isDueOnDate, resolveDay, todayLocal } from '../lib/streaks'
 import { computeStreaks } from '../lib/streakData'
-import { loadAthletePortal } from '../lib/athleteDataLoad'
+import { loadAthleteMessages, loadAthletePortal } from '../lib/athleteDataLoad'
 import { useCollectionLoad } from './useCollectionLoad'
 
 const PortalContext = createContext(null)
 
 export function AthletePortalProvider({ athlete, children }) {
   const athleteId = athlete?.id
-  const programId = athlete?.active_program_id
-  const startedOn = athlete?.program_started_on
-  const cachedStreak = athlete?.current_streak
-  const computedDate = athlete?.streak_last_computed_date
-  // Primitive dependencies keep focus/polling refreshes stable even when auth
-  // returns a new object for the same athlete.
   const load = useCallback(async signal => {
-    const athleteRow = { id: athleteId, active_program_id: programId, program_started_on: startedOn, current_streak: cachedStreak, streak_last_computed_date: computedDate }
-    const raw = await loadAthletePortal(supabase, athleteRow, signal)
+    const raw = await loadAthletePortal(supabase, athleteId, signal)
+    const athleteRow = raw.athlete
+    const startedOn = athleteRow.program_started_on
     if (signal.aborted) throw new Error('Loading was interrupted. Please try again.')
     const program = raw.program
     const meta = {}
@@ -40,20 +35,25 @@ export function AthletePortalProvider({ athlete, children }) {
     const completed = new Set(feedbackByDate.keys())
     const programsById = new Map(program ? [[program.id, program]] : [])
     const daysByProgram = new Map(program ? [[program.id, cells]] : [])
-    const streakInfo = computeStreaks([athleteRow], programsById, daysByProgram, new Map([[athleteId, completed]]), new Map([[athleteId, overrides]]), { persist: false }).get(athleteId)
+    const streakInfo = computeStreaks([athleteRow], programsById, daysByProgram, new Map([[athleteId, completed]]), new Map([[athleteId, overrides]])).get(athleteId)
     const dueCheck = d => isDueOnDate(d, program, startedOn, cells, overrides)
     const today = todayLocal()
     const best = Math.max(streakInfo.streak, computeBestStreak({ today, completedDates: completed, dueCheck }))
-    const readAt = raw.thread?.athlete_read_at ? new Date(raw.thread.athlete_read_at).getTime() : 0
     return {
-      today, program, cells, overrides, meta, assigned, feedback, feedbackByDate, completed, messages: raw.messages, requests: raw.requests,
-      coachName: raw.coachName, streak: streakInfo.streak, best, todayLogged: streakInfo.todayLogged,
-      coachUnread: raw.messages.some(m => m.sender !== 'athlete' && new Date(m.created_at).getTime() > readAt),
+      today, athlete: athleteRow, program, cells, overrides, meta, assigned, feedback, feedbackByDate, completed,
+      streak: streakInfo.streak, best, todayLogged: streakInfo.todayLogged,
     }
-  }, [athleteId, programId, startedOn, cachedStreak, computedDate])
+  }, [athleteId])
 
-  const result = useCollectionLoad(athleteId ? `athlete:${athleteId}:${programId || ''}:${startedOn || ''}` : null, load, null)
-  const { reload } = result
+  const result = useCollectionLoad(athleteId, load, null)
+  const loadMessages = useCallback(signal => loadAthleteMessages(supabase, athleteId, signal), [athleteId])
+  const messaging = useCollectionLoad(athleteId, loadMessages, null)
+  const { reload: reloadTraining } = result
+  const { reload: reloadMessages } = messaging
+  const reload = useCallback(() => {
+    void reloadMessages()
+    return reloadTraining()
+  }, [reloadTraining, reloadMessages])
   useEffect(() => {
     const refresh = () => { reload() }
     const timer = setInterval(refresh, 60000)
@@ -66,13 +66,16 @@ export function AthletePortalProvider({ athlete, children }) {
   const value = useMemo(() => {
     const common = { loading, refreshing, error, hasData, ready: hasData && !error && !refreshing, athlete, today: data?.today || todayLocal(), refresh: reload }
     if (!data) return common
+    const { messages = [], requests = [], coachName = 'Your coach', thread } = messaging.data || {}
+    const readAt = thread?.athlete_read_at ? new Date(thread.athlete_read_at).getTime() : 0
+    const coachUnread = messages.some(m => m.sender !== 'athlete' && new Date(m.created_at).getTime() > readAt)
     const planFor = date => {
-      const d = resolveDay(date, data.program, startedOn, data.cells, data.overrides)
+      const d = resolveDay(date, data.program, data.athlete.program_started_on, data.cells, data.overrides)
       const w = d.workoutId ? data.meta[d.workoutId] : null
       return { ...d, workout: w || null, name: w?.name || '' }
     }
-    return { ...data, ...common, planFor }
-  }, [data, loading, refreshing, error, hasData, athlete, startedOn, reload])
+    return { ...common, ...data, planFor, messages, requests, coachName, coachUnread, messagingError: messaging.error, messagingReady: messaging.hasData && !messaging.error, reloadMessages }
+  }, [data, loading, refreshing, error, hasData, athlete, reload, messaging.data, messaging.error, messaging.hasData, reloadMessages])
 
   return <PortalContext.Provider value={value}>{children}</PortalContext.Provider>
 }

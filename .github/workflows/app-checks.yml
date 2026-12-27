@@ -17,6 +17,8 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
+      - run: node scripts/test-backend-migrations.mjs
+      - run: node scripts/test-google-portal-setup.mjs
       - run: npm run test:athlete-completion
       - run: node scripts/test-athlete-profile-privacy.mjs
       - run: node scripts/media/test-test-upload-bridge.mjs

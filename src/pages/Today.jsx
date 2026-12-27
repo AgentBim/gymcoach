@@ -31,7 +31,7 @@ export default function Today() {
   const { user, coach } = useAuth()
   const isMobile = useIsMobile()
   const navigate = useNavigate()
-  const { loading, rows, feedback, programs, reload } = useRoster(user?.id)
+  const { loading, rows, feedback, programs, reload, error: loadError, hasData } = useRoster(user?.id)
   const [workouts, setWorkouts] = useState([])
   const [createOpen, setCreateOpen] = useState(false)
   const [compose, setCompose] = useState(null) // { row, reason }
@@ -238,9 +238,10 @@ export default function Today() {
     <Layout>
       <div style={{ padding: isMobile ? 'max(18px, calc(var(--sat) + 10px)) 16px 24px' : '28px 36px 36px', display: 'flex', flexDirection: 'column', gap: isMobile ? 14 : 18 }}>
         {header}
+        {loadError && <p role="alert">Could not update athlete status. <Button onClick={reload}>Retry</Button></p>}
         {loading ? (
           <div style={{ color: 'var(--mu)', padding: 24 }}>Loading…</div>
-        ) : (
+        ) : hasData && (
           <>
             {stats}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, alignItems: 'flex-start' }}>

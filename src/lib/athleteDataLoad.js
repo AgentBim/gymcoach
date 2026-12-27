@@ -1,5 +1,8 @@
 // A prescription/schedule is one snapshot. Never substitute [] for a failed
 // relation query: that could let an athlete complete a workout they never saw.
+import { ATHLETE_PORTAL_PROFILE } from './athleteProfile'
+import { readAllRows } from './readAllRows'
+
 const META = 'id, name, archived_at, workout_exercises(id), workout_prehab(id)'
 
 function resultData(result, label) {
@@ -41,30 +44,42 @@ export async function loadWorkoutPreview(client, workoutId, hydrate, signal) {
   return { workout, exercises: media.exercises, prehabExercises: media.prehab }
 }
 
-export async function loadAthletePortal(client, athlete, signal) {
+export async function loadAthletePortal(client, athleteId, signal) {
+  const athlete = resultData(await client.from('athletes').select(ATHLETE_PORTAL_PROFILE)
+    .eq('id', athleteId).maybeSingle().abortSignal(signal), 'your athlete profile')
+  if (!athlete) throw new Error('Your athlete profile is unavailable. Sign in again or ask your coach to check your access.')
   const programId = athlete.active_program_id
-  const [programResult, daysResult, overridesResult, feedbackResult, assignmentsResult, messagesResult, threadResult, requestsResult, coachResult] = await Promise.all([
+  const [programResult, daysResult, overridesResult, feedbackResult, assignmentsResult] = await Promise.all([
     programId ? client.from('programs').select('id, name, duration_weeks').eq('id', programId).maybeSingle().abortSignal(signal) : { data: null },
     programId ? client.from('program_days').select(`week_number, day_of_week, day_type, workout_id, notes, workouts(${META})`).eq('program_id', programId).abortSignal(signal) : { data: [] },
     client.from('athlete_day_overrides').select(`date, day_type, workout_id, notes, workouts(${META})`).eq('athlete_id', athlete.id).abortSignal(signal),
-    client.from('workout_feedback').select('id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, completion_snapshot, submission_id, workouts(id, name)').eq('athlete_id', athlete.id).order('submitted_at', { ascending: false }).abortSignal(signal),
+    readAllRows(() => client.from('workout_feedback').select('id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, completion_snapshot, submission_id, workouts(id, name)').eq('athlete_id', athlete.id).order('submitted_at', { ascending: false }).order('id'), signal).then(data => ({ data })),
     client.from('workout_assignments').select(`workouts(${META})`).eq('athlete_id', athlete.id).is('revoked_at', null).gt('expires_at', new Date().toISOString()).abortSignal(signal),
-    client.from('messages').select('id, sender, kind, body, request_id, created_at').eq('athlete_id', athlete.id).order('created_at').abortSignal(signal),
-    client.from('thread_state').select('athlete_read_at').eq('athlete_id', athlete.id).maybeSingle().abortSignal(signal),
-    client.from('schedule_requests').select('id, from_date, to_date, status, note, created_at').eq('athlete_id', athlete.id).order('created_at').abortSignal(signal),
-    client.rpc('athlete_coach_name').abortSignal(signal),
   ])
   const program = resultData(programResult, 'your program')
   if (programId && !program) throw new Error('Your assigned program is unavailable. Retry, or ask your coach to check your assignment.')
   return {
-    program,
+    athlete, program,
     days: rows(daysResult, 'your schedule'),
     overrides: rows(overridesResult, 'schedule changes'),
     feedback: rows(feedbackResult, 'workout completions'),
     assignments: rows(assignmentsResult, 'assigned workouts'),
-    messages: rows(messagesResult, 'coach messages'),
+  }
+}
+
+export async function loadAthleteMessages(client, athleteId, signal) {
+  const [messages, threadResult, requests, coachResult] = await Promise.all([
+    readAllRows(() => client.from('messages').select('id, sender, kind, body, request_id, created_at')
+      .eq('athlete_id', athleteId).order('created_at', { ascending: false }).order('id'), signal),
+    client.from('thread_state').select('athlete_read_at').eq('athlete_id', athleteId).maybeSingle().abortSignal(signal),
+    readAllRows(() => client.from('schedule_requests').select('id, from_date, to_date, status, note, created_at')
+      .eq('athlete_id', athleteId).order('created_at', { ascending: false }).order('id'), signal),
+    client.rpc('athlete_coach_name').abortSignal(signal),
+  ])
+  return {
+    messages,
     thread: resultData(threadResult, 'message status'),
-    requests: rows(requestsResult, 'schedule requests'),
+    requests,
     coachName: resultData(coachResult, 'your coach') || 'Your coach',
   }
 }

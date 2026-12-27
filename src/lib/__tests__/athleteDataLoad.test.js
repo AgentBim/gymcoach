@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadAthletePortal, loadWorkoutPreview } from '../athleteDataLoad'
+import { loadAthleteMessages, loadAthletePortal, loadWorkoutPreview } from '../athleteDataLoad'
 import { createCollectionLoad } from '../collectionLoad'
 
 const prescription = { id: 'row', sets: 3, reps: 10, exercises: { id: 'exercise', name: 'Bridge' } }
 const workoutResults = () => ({ workouts: { data: { id: 'workout', name: 'Session' } }, workout_exercises: { data: [prescription] }, workout_prehab: { data: [] } })
 const portalResults = () => ({
+  athletes: { data: { id: 'athlete', active_program_id: 'program' } },
   programs: { data: { id: 'program', name: 'Plan' } }, program_days: { data: [] }, athlete_day_overrides: { data: [] },
   workout_feedback: { data: [] }, workout_assignments: { data: [] }, messages: { data: [] }, thread_state: { data: null }, schedule_requests: { data: [] }, athlete_coach_name: { data: 'Coach' },
 })
@@ -14,7 +15,7 @@ function clientFor(results) {
     const info = { name }
     requests.push(info)
     const query = {
-      select() { return query }, eq() { return query }, order() { return query }, is() { return query }, gt(field, value) { info.gt = [field, value]; return query }, maybeSingle() { return query },
+      select() { return query }, eq(field, value) { info.equal = [field, value]; return query }, range() { return query }, order() { return query }, is() { return query }, gt(field, value) { info.gt = [field, value]; return query }, maybeSingle() { return query },
       abortSignal(signal) { info.signal = signal; return query },
       then(resolve, reject) { return Promise.resolve(results[name]).then(resolve, reject) },
     }
@@ -79,15 +80,29 @@ describe('atomic workout prescriptions', () => {
 })
 
 describe('atomic athlete portal snapshots', () => {
-  const athlete = { id: 'athlete', active_program_id: 'program' }
-  it.each(Object.keys(portalResults()))('checks %s errors rather than treating them as an empty schedule or completion history', async table => {
-    const results = portalResults(); results[table] = { data: null, error: { message: 'Offline' } }
-    await expect(loadAthletePortal(clientFor(results), athlete)).rejects.toThrow('Couldn’t load')
+  it('refreshes the program and start date from the athlete row while messaging can fail independently', async () => {
+    const results = portalResults()
+    results.athletes.data = { id: 'athlete', active_program_id: 'replacement', program_started_on: '2026-12-28' }
+    results.programs.data = { id: 'replacement' }
+    results.messages = { error: { message: 'Offline' } }
+    const client = clientFor(results)
+    await expect(loadAthleteMessages(client, 'athlete')).rejects.toThrow('Offline')
+    await expect(loadAthletePortal(client, 'athlete')).resolves.toMatchObject({
+      athlete: { program_started_on: '2026-12-28' }, program: { id: 'replacement' },
+    })
+    expect(client.requests.find(q => q.name === 'programs').equal).toEqual(['id', 'replacement'])
   })
-  it('accepts genuine empty lists and nullable message-read state, with cancellation on all nine queries', async () => {
+
+  const athlete = 'athlete'
+  it.each(['athletes', 'programs', 'program_days', 'athlete_day_overrides', 'workout_feedback', 'workout_assignments'])('checks %s errors rather than treating them as an empty schedule or completion history', async table => {
+    const results = portalResults(); results[table] = { data: null, error: { message: 'Offline' } }
+    await expect(loadAthletePortal(clientFor(results), athlete)).rejects.toThrow(/Couldn.t load|Offline/)
+  })
+  it('accepts genuine empty lists and nullable message-read state, with cancellation in both loads', async () => {
     const client = clientFor(portalResults()), signal = new AbortController().signal
-    expect(await loadAthletePortal(client, athlete, signal)).toMatchObject({ program: { id: 'program' }, days: [], feedback: [], thread: null })
-    expect(client.requests).toHaveLength(9)
+    expect(await loadAthletePortal(client, athlete, signal)).toMatchObject({ program: { id: 'program' }, days: [], feedback: [] })
+    expect(await loadAthleteMessages(client, athlete, signal)).toMatchObject({ messages: [], thread: null })
+    expect(client.requests).toHaveLength(10)
     expect(client.requests.every(q => q.signal === signal)).toBe(true)
   })
   it('requests only assignments that have not expired', async () => {
@@ -102,9 +117,10 @@ describe('atomic athlete portal snapshots', () => {
     await expect(loadAthletePortal(clientFor(results), athlete)).rejects.toThrow('assigned program is unavailable')
   })
   it('skips program queries for an athlete with no active program', async () => {
-    const client = clientFor(portalResults())
-    expect(await loadAthletePortal(client, { id: 'athlete', active_program_id: null })).toMatchObject({ program: null, days: [] })
+    const results = portalResults(); results.athletes.data.active_program_id = null
+    const client = clientFor(results)
+    expect(await loadAthletePortal(client, athlete)).toMatchObject({ program: null, days: [] })
     expect(client.requests.map(q => q.name)).not.toContain('programs')
-    expect(client.requests).toHaveLength(7)
+    expect(client.requests).toHaveLength(4)
   })
 })
