@@ -107,6 +107,30 @@ describe('athlete set tracking and keyboard flow', () => {
     expect(document.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('6')
     expect(document.querySelector('[role="progressbar"]').getAttribute('aria-valuemax')).toBe('6')
   })
+  it('logs the next set from the footer without counting an accidental double-tap', async () => {
+    seed({ pp1: 1 })
+    await mount()
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    try {
+      await click(button('Mark set 1 done'))
+      expect(readRun(...owner).done.em1).toBe(1)
+      now.mockReturnValue(1200)
+      await click(button('Mark set 2 done'))
+      expect(readRun(...owner).done.em1).toBe(1)
+      now.mockReturnValue(1510)
+      await click(button('Mark set 2 done'))
+      expect(readRun(...owner).done.em1).toBe(2)
+      expect(readRun(...owner).rest?.set).toBe(2)
+    } finally { now.mockRestore() }
+  })
+  it('does not log or advance from the footer while the workout is stale', async () => {
+    await mount()
+    await publish({ preview: { ...api.preview, error: new Error('Offline'), ready: false } })
+    const mark = button('Mark set 1 done')
+    expect(mark.disabled).toBe(true)
+    await click(mark)
+    expect(readRun(...owner).done).toEqual({})
+  })
   it('resumes recorded sets after a title-only update with unchanged prescription IDs', async () => {
     seed({ pp1: 1, em1: 2 })
     api.preview = { ...api.preview, workout: { ...api.preview.workout, name: 'Renamed athlete session' } }

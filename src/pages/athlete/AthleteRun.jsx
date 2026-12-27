@@ -32,6 +32,7 @@ function WorkoutRunner({ workoutId, date, p }) {
   const focusTarget = useRef(null)
   const headings = useRef({})
   const finishButton = useRef(null)
+  const lastQuickTap = useRef(-Infinity)
   const restControls = useRef(null)
   const restHadFocus = useRef(false)
   const rest = useDeadlineTimer(state.rest)
@@ -41,6 +42,9 @@ function WorkoutRunner({ workoutId, date, p }) {
   const count = it => Math.min(state.done[it.key] || 0, it.sets)
   const current = items.find(it => count(it) < it.sets)
   const openKey = focus || current?.key
+  const openIncomplete = items.find(it => it.key === openKey && count(it) < it.sets)
+  const quickSet = openIncomplete || current
+  const quickSetNumber = quickSet ? count(quickSet) + 1 : null
   const t = runTotals(items, state.done)
   const allDone = t.totalSets > 0 && t.doneSets === t.totalSets
   const blocked = !ready || !!p.error || prescriptionChanged || !!state.pendingSubmission
@@ -96,6 +100,14 @@ function WorkoutRunner({ workoutId, date, p }) {
     setAnnouncement(`${it.name}, set ${n} of ${it.sets} complete.${n === it.sets ? ' Exercise complete.' : it.rest ? ' Rest started.' : ''}`)
   }
 
+  function markQuickSet() {
+    // The label changes in place. A second accidental tap must not log the next set.
+    const now = performance.now()
+    if (blocked || !quickSet || now - lastQuickTap.current < 400) return
+    lastQuickTap.current = now
+    tapSet(quickSet, quickSetNumber)
+  }
+
   function startOver() {
     if (draft.startOver().blocked) { setResetting(false); setAnnouncement('A submission is awaiting confirmation. Review it before restarting.'); return }
     setState(s => ({ ...s, prescriptionSignature: signature }))
@@ -117,7 +129,7 @@ function WorkoutRunner({ workoutId, date, p }) {
       <div className="workout-progress" role="progressbar" aria-label="Workout sets completed" aria-valuemin={0} aria-valuemax={t.totalSets || 1} aria-valuenow={t.doneSets} aria-valuetext={`${t.doneSets} of ${t.totalSets} sets completed`}><div style={{ width: `${t.totalSets ? 100 * t.doneSets / t.totalSets : 0}%` }} /></div>
     </header>
     <div className="workout-sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
-    <main className="workout-session-body" style={{ paddingBottom: rest.active ? 250 : 180 }}>
+    <main className="workout-session-body workout-run-body" data-rest-active={rest.active || undefined}>
       <DraftStatus draft={draft} />
       {state.pendingSubmission && <div className="workout-session-notice" role="status">Your saved submission is awaiting confirmation. Confirm delivery before changing or restarting this workout.<br /><Button onClick={() => navigate(`/athlete/finish/${workoutId}?date=${date}`)}>Review saved submission</Button></div>}
       {preview.error && <div className="workout-session-notice" role="alert">Could not refresh the full workout. Your last loaded workout is shown. Retry before marking sets or sending.<br /><Button onClick={preview.reload}>Retry workout</Button></div>}
@@ -153,8 +165,14 @@ function WorkoutRunner({ workoutId, date, p }) {
     </main>
     <footer className="workout-session-footer"><div className="workout-session-footer-inner">
       {rest.active && <div className="workout-rest" ref={restControls} onFocusCapture={() => { restHadFocus.current = true }} onBlurCapture={e => { if (!e.currentTarget.contains(e.relatedTarget)) restHadFocus.current = false }}><div className="workout-timer-line"><Label>Rest</Label><span className="workout-timer-clock" role="timer" aria-label="Rest time remaining" aria-live="off">{mmss(rest.left)}</span><Button size="sm" onClick={() => setState(s => ({ ...s, rest: extendRunTimer(s.rest, 15) }))}>+15s</Button><Button size="sm" onClick={() => { if (restControls.current?.contains(document.activeElement)) (headings.current[openKey] || finishButton.current)?.focus(); setState(s => ({ ...s, rest: null })); setAnnouncement('Rest skipped.') }}>Skip rest</Button></div></div>}
-      <button ref={finishButton} type="button" className="workout-finish-button" disabled={blocked || !t.totalSets} onClick={() => navigate(`/athlete/finish/${workoutId}?date=${date}`)}>{allDone ? 'Finish workout' : 'Review and finish early'}</button>
-      <p className="workout-footer-help">{allDone ? 'All sets done. Review and send to your coach.' : `${t.doneSets} of ${t.totalSets} sets done. Review unfinished sets before sending.`}</p>
+      {quickSet && <div className="workout-quick-set">
+        <span className="workout-quick-context">{quickSet.name} · {quickSetNumber} of {quickSet.sets}</span>
+        <button type="button" className="workout-finish-button workout-quick-button" disabled={blocked} onClick={markQuickSet}>
+          <Icon name="check" size={20} /> Mark set {quickSetNumber} done
+        </button>
+      </div>}
+      <button ref={finishButton} type="button" className={allDone ? 'workout-finish-button' : 'workout-finish-early'} disabled={blocked || !t.totalSets} onClick={() => navigate(`/athlete/finish/${workoutId}?date=${date}`)}>{allDone ? 'Finish workout' : 'Review and finish early'}</button>
+      {allDone && <p className="workout-footer-help">All sets done. Review and send to your coach.</p>}
     </div></footer>
     {resetting && <Dialog title="Start this workout over?" subtitle="This clears the saved sets, timers and feedback for this workout on this device." onClose={() => setResetting(false)} footer={<><Button onClick={() => setResetting(false)}>Keep progress</Button><Button variant="danger" onClick={startOver}>Clear and start over</Button></>} />}
   </div>
