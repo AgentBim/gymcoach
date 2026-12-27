@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pickPrehab, prehabShortfall, previewWorkoutExercises, randomPick } from '../workoutGenerator'
+import { fillPreview, pickPrehab, prehabShortfall, previewWorkoutExercises, randomPick, rerollRows, toPreviewRow } from '../workoutGenerator'
 
 const row = (id, muscle_group, category = 'strength') => ({ id, muscle_group, category })
 const pool = [
@@ -28,7 +28,58 @@ describe('standalone workout generator', () => {
   })
 })
 
+describe('re-rolling a preview', () => {
+  const many = (group, n, category) => Array.from({ length: n }, (_, i) => row(group + (category || '') + i, group, category))
+  const ids = rows => rows.map(r => r.ex.id)
+
+  it('goes through every alternative before one comes back', () => {
+    const legs = many('Legs', 5), dropped = new Map()
+    let rows = [toPreviewRow(legs[0])]
+    const seen = [legs[0].id]
+    for (let i = 0; i < 9; i++) {
+      rows = rerollRows({ rows, keys: new Set([rows[0].key]), pool: legs, bodyParts: ['Legs'], dropped }).rows
+      seen.push(rows[0].ex.id)
+    }
+    expect(new Set(seen.slice(0, 5)).size).toBe(5)
+    expect(seen.slice(5)).toEqual(seen.slice(0, 5))
+  })
+  it('never repeats a preview or workout exercise, leaves the body part, or changes the length', () => {
+    const [legs, core, warm] = [many('Legs', 5), many('Core', 4), many('Legs', 4, 'prehab')]
+    const pool = [...legs, legs[4], ...core, ...many('Back', 9), ...warm]
+    const existingIds = new Set(['Legs0', 'Legs1', 'Core0'])
+    for (let i = 0; i < 100; i++) {
+      const rows = [legs[2], legs[3], core[1], warm[0]].map(toPreviewRow)
+      const next = rerollRows({ rows, keys: new Set(rows.map(r => r.key)), pool, bodyParts: ['Legs', 'Core'], existingIds })
+      expect(next.rows.map(r => r.key)).toEqual(rows.map(r => r.key))
+      expect(next.rows.map(r => [r.kind, r.ex.muscle_group])).toEqual(rows.map(r => [r.kind, r.ex.muscle_group]))
+      expect(new Set(ids(next.rows)).size).toBe(4)
+      expect(ids(next.rows).some(id => existingIds.has(id))).toBe(false)
+      // Only one spare Legs exercise for two rows.
+      expect(next.swapped).toBe(3)
+      expect(next.rows.filter(r => r.note)).toHaveLength(1)
+    }
+  })
+  it('gives rows with one possible body part first choice', () => {
+    const pool = [...many('Legs', 1), ...many('Core', 2), ...many('Back', 1)]
+    for (let i = 0; i < 30; i++) {
+      const rows = [pool[0], pool[1]].map(toPreviewRow)
+      expect(ids(rerollRows({ rows, keys: new Set(rows.map(r => r.key)), pool, bodyParts: ['Core', 'Back'] }).rows)).toEqual(['Back0', 'Core1'])
+    }
+  })
+  it('fills only the gap and never drops a ticked exercise', () => {
+    const legs = many('Legs', 8), rows = legs.slice(0, 5).map(toPreviewRow)
+    rows[1].on = false
+    const base = { rows, pool: legs, bodyParts: ['Legs'], includePrehab: false }
+    expect(ids(fillPreview({ ...base, count: 2 }).rows)).toEqual(['Legs0', 'Legs2', 'Legs3', 'Legs4'])
+    expect(ids(fillPreview({ ...base, count: 5 }).rows)).toEqual(ids(rows))
+    const more = fillPreview({ ...base, count: 10 })
+    expect(ids(more.rows).slice(0, 5)).toEqual(ids(rows))
+    expect(more).toMatchObject({ main: 3, prehab: 0, removed: 0 })
+  })
+})
+
 describe('randomPick', () => {
+
   it('covers every body part, and uses all of a small library without repeats', () => {
     const full = ['Arms', 'Back', 'Legs', 'Core', 'Shoulders'].flatMap(g => [1, 2, 3].map(n => row(g + n, g)))
     expect(new Set(randomPick(full).map(x => x.muscle_group)).size).toBe(5)
