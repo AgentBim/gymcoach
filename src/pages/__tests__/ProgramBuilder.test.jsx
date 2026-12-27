@@ -25,7 +25,8 @@ const exercise = (id, muscle_group) => ({ id, name: id, category: 'strength', mu
 const pool = ['Legs', 'Chest', 'Back', 'Shoulders', 'Arms', 'Core'].flatMap(group => [1, 2, 3].map(n => exercise(`${group} ${n}`, group)))
 const day = { week_number: 1, day_of_week: 0, day_type: 'training', workout_id: 'workout', notes: '', workouts: { id: 'workout', name: 'Leg day', workout_exercises: [], workout_prehab: [] } }
 
-let root, host, router
+let root, host, router, failing, athletes
+const onProgram = { id: 'athlete', full_name: 'Test Athlete', active_program_id: 'program', program_started_on: '2026-01-05' }
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
 const find = name => [...document.querySelectorAll('button, a')].find(el => name instanceof RegExp ? name.test(el.textContent) : el.textContent.trim() === name || el.getAttribute('aria-label') === name)
 async function click(name) {
@@ -67,10 +68,11 @@ beforeEach(() => {
   HTMLDialogElement.prototype.close = function () { this.open = false }
   Element.prototype.scrollIntoView = () => {}
   view.mobile = false
+  failing = new Set(); athletes = []
   api.from.mockImplementation(table => {
-    const rows = { programs: { id: 'program', name: 'Original', duration_weeks: 1 }, program_days: [day], exercises: pool }
-    const query = { select: () => query, eq: () => query, or: () => query, in: () => query, gte: () => query, order: () => query, single: () => query, abortSignal: () => query,
-      then: (resolve, reject) => Promise.resolve({ data: rows[table] || [] }).then(resolve, reject) }
+    const rows = { programs: { id: 'program', name: 'Original', duration_weeks: 1 }, program_days: [day], exercises: pool, athletes }
+    const query = { select: () => query, eq: () => query, update: () => ({ eq: async () => ({ error: null }) }), or: () => query, in: () => query, gte: () => query, order: () => query, single: () => query, abortSignal: () => query,
+      then: (resolve, reject) => Promise.resolve(failing.has(table) ? { data: null, error: new Error('Offline') } : { data: rows[table] || [] }).then(resolve, reject) }
     return query
   })
   api.rpc.mockResolvedValue({ data: 'program' })
@@ -177,5 +179,85 @@ describe('leaving the program builder', () => {
     await act(async () => finish({ data: 'program' }))
     await settle()
     expect(path()).toBe('/athletes')
+  })
+})
+
+describe('loading a program before it can be saved', () => {
+  const savedDays = [{ week: 1, day: 0, day_type: 'training', workout_id: 'workout', workout_ref: null, notes: null }]
+
+  // Adapted from the failed-request test written for the original fix.
+  it.each(['program_days', 'programs'])('blocks editing after a failed %s load and keeps the schedule once it is retried', async table => {
+    failing.add(table)
+    await mount(EXISTING)
+    expect(document.querySelector('[role="status"]').textContent).toContain('Couldn’t load program schedule')
+    expect(nameInput()).toBeNull()
+    expect(find('Save program')).toBeUndefined()
+
+    failing.clear()
+    await click('Retry')
+    expect(nameInput().value).toBe('Original')
+    await rename('Renamed')
+    await click('Save program')
+    expect(api.rpc).toHaveBeenCalledExactlyOnceWith('save_program_with_options', expect.objectContaining({ p_program_id: 'program', p_name: 'Renamed', p_days: savedDays }))
+  })
+
+  it('cannot save over the schedule when the reload after a save fails', async () => {
+    await mount(EXISTING)
+    await rename('Renamed')
+    api.rpc.mockImplementation(async () => { failing.add('program_days'); return { data: 'program' } })
+    await click('Save program')
+    expect(document.body.textContent).toContain('Couldn’t load program schedule')
+    expect(find('Save program')).toBeUndefined()
+    failing.clear()
+    await click('Retry')
+    expect(find('Week 1 Mon: Leg day')).toBeTruthy()
+  })
+
+  it('will not save until it knows who will see the change', async () => {
+    athletes = [onProgram]
+    failing.add('athletes')
+    await mount(EXISTING)
+    await rename('Renamed')
+    expect(document.body.textContent).toContain('Couldn’t load athletes')
+    expect(document.body.textContent).not.toContain('0 athletes')
+    expect(find('Save program').disabled).toBe(true)
+    await click('Save program')
+    expect(api.rpc).not.toHaveBeenCalled()
+
+    failing.clear()
+    await click('Retry')
+    expect(nameInput().value).toBe('Renamed')
+    await click('Save program')
+    const confirm = [...document.querySelectorAll('dialog')].find(el => el.textContent.includes('Who sees it'))
+    expect(confirm.textContent).toContain('Test Athlete, in their portal')
+    expect(api.rpc).not.toHaveBeenCalled()
+    await act(async () => [...confirm.querySelectorAll('button')].find(el => el.textContent === 'Save program').click())
+    await settle()
+    expect(api.rpc).toHaveBeenCalledExactlyOnceWith('save_program_with_options', expect.objectContaining({ p_apply: 'next', p_days: savedDays }))
+  })
+
+  it('stops saving when the athlete list goes stale after a change', async () => {
+    athletes = [{ ...onProgram, active_program_id: null }]
+    await mount(EXISTING)
+    await rename('Renamed')
+    await click('Assign athletes')
+    failing.add('athletes')
+    await click(/^TA?.*Test Athlete.*Add$/)
+    expect(find('Save program').disabled).toBe(true)
+    failing.clear()
+    athletes = [onProgram]
+    await click('Retry')
+    await click('Save program')
+    expect(document.body.textContent).toContain('Who sees it')
+    expect(api.rpc).not.toHaveBeenCalled()
+  })
+
+  it('does not need the athlete list to save a new program', async () => {
+    failing.add('athletes')
+    await mount(NEW)
+    await rename('Original')
+    await click('Save program')
+    expect(api.rpc).toHaveBeenCalledOnce()
+    expect(path()).toBe(EXISTING)
   })
 })

@@ -1,9 +1,11 @@
-import { Fragment, useState, useEffect, useMemo, useRef } from 'react'
+import { Fragment, useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import { useIsMobile } from '../hooks/useIsMobile'
+import { useCollectionLoad } from '../hooks/useCollectionLoad'
 import Layout from '../components/Layout'
+import { CollectionStatus } from '../components/CollectionLoading'
 import PlanTabs from '../components/PlanTabs'
 import WorkoutPreviewPanel from '../components/WorkoutPreviewPanel'
 import { hydrateExerciseMedia } from '../lib/exerciseMedia'
@@ -22,6 +24,7 @@ import { Avatar, Button, Card, Chip, Dialog, Icon, Label, Segmented, UndoToast }
 const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const DAY_TYPES = [['training', 'Training'], ['rest', 'Rest'], ['recovery', 'Recovery'], ['competition', 'Meet']]
 const EMPTY_CELL = { day_type: 'training', workout_id: null, workout_ref: null, notes: '' }
+const NO_ATHLETES = []
 const HISTORY_CAP = 10
 const REF_PREFIX = 'ref:'
 const WORKOUT_SELECT = 'id, name, program_generated, archived_at, workout_exercises(exercise_id, exercises(muscle_group)), workout_prehab(id)'
@@ -61,6 +64,11 @@ const cellSig = c => (c ? `${c.day_type}|${c.workout_id || ''}|${c.workout_ref |
 
 export default function ProgramBuilder() {
   const { id } = useParams()
+  const { user } = useAuth()
+  return <ProgramEditor key={`${user?.id}:${id || 'new'}`} id={id} />
+}
+
+function ProgramEditor({ id }) {
   const isEdit = Boolean(id)
   const { user } = useAuth()
   const navigate = useNavigate()
@@ -81,7 +89,6 @@ export default function ProgramBuilder() {
   const [history, setHistory] = useState([])
   const [workouts, setWorkouts] = useState([]) // cell picker: hand-built + this program's generated
   const [linkedWorkouts, setLinkedWorkouts] = useState([]) // workouts the saved schedule already uses
-  const [athletes, setAthletes] = useState([]) // all of the coach's athletes
   const [pool, setPool] = useState(null) // exercise library, loaded once
   const [poolError, setPoolError] = useState('')
   const [activeCell, setActiveCell] = useState(null) // 'w1d0'
@@ -102,9 +109,35 @@ export default function ProgramBuilder() {
   const [toast, setToast] = useState('')
   const errorRef = useRef(null)
 
+  // The program and its schedule load together. Saving replaces the whole
+  // schedule, so nothing can be edited or saved until both have arrived.
+  const loadProgram = useCallback(async signal => {
+    const [program, schedule] = await Promise.all([
+      supabase.from('programs').select('*').eq('id', id).abortSignal(signal).single(),
+      supabase.from('program_days').select('*, workouts(' + WORKOUT_SELECT + ')').eq('program_id', id).abortSignal(signal),
+    ])
+    if (program.error || !program.data || schedule.error || !Array.isArray(schedule.data)) {
+      throw new Error('Couldn’t load the program schedule.')
+    }
+    return { program: program.data, schedule: schedule.data }
+  }, [id])
+  const { data: snapshot, refreshing, error: loadError, reload: fetchProgram } = useCollectionLoad(id, loadProgram)
+  const [appliedSnapshot, setAppliedSnapshot] = useState(null)
+  const ready = !isEdit || (snapshot && snapshot === appliedSnapshot && !refreshing && !loadError)
+
+  // All of the coach's athletes. Saving waits for a current list, because it
+  // decides whether the coach is asked who will see the change.
+  const loadAthletes = useCallback(async signal => {
+    const { data, error: athletesError } = await supabase.from('athletes')
+      .select('id, full_name, program_started_on, active_program_id').eq('coach_id', user.id).order('full_name').abortSignal(signal)
+    if (athletesError || !Array.isArray(data)) throw new Error('Couldn’t load athletes.')
+    return data
+  }, [user?.id])
+  const { data: athletes, hasData: hasAthletes, refreshing: athletesRefreshing, error: athletesError, reload: fetchAthletes } =
+    useCollectionLoad(isEdit ? user?.id : null, loadAthletes, NO_ATHLETES)
+  const athletesReady = !isEdit || (hasAthletes && !athletesRefreshing && !athletesError)
+
   useEffect(() => { fetchWorkouts() }, [user, id])
-  useEffect(() => { if (isEdit) fetchProgram() }, [id])
-  useEffect(() => { fetchAthletes() }, [user])
   useEffect(() => { ensurePool() }, [])
   useEffect(() => { if (error) errorRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [error])
 
@@ -131,27 +164,15 @@ export default function ProgramBuilder() {
     setWorkouts(data || [])
   }
 
-  async function fetchAthletes() {
-    if (!user) return
-    const { data } = await supabase.from('athletes')
-      .select('id, full_name, program_started_on, active_program_id').eq('coach_id', user.id).order('full_name')
-    setAthletes(data || [])
-  }
-
-  async function fetchProgram() {
-    const { data: prog } = await supabase.from('programs').select('*').eq('id', id).single()
-    if (!prog) { setError('Program not found'); return }
-    setName(prog.name)
-    setDescription(prog.description || '')
-    setWeeks(prog.duration_weeks)
-
-    const { data: progDays } = await supabase
-      .from('program_days')
-      .select('*, workouts(' + WORKOUT_SELECT + ')')
-      .eq('program_id', id)
+  useEffect(() => {
+    if (!snapshot) return
+    const { program, schedule } = snapshot
+    setName(program.name)
+    setDescription(program.description || '')
+    setWeeks(program.duration_weeks)
     const dayMap = {}
     const linked = []
-    ;(progDays || []).forEach(d => {
+    schedule.forEach(d => {
       dayMap[cellKey(d.week_number, d.day_of_week)] = {
         day_type: d.day_type,
         workout_id: d.workout_id,
@@ -166,7 +187,8 @@ export default function ProgramBuilder() {
     setDraftWorkouts({})
     setHistory([])
     setDirty(false)
-  }
+    setAppliedSnapshot(snapshot)
+  }, [snapshot])
 
   async function ensurePool() {
     if (pool) return
@@ -315,6 +337,7 @@ export default function ProgramBuilder() {
   }, [days, savedDays, weeks])
 
   function askSave() {
+    if (!ready || !athletesReady || saving) return
     if (!name.trim()) { setError('Program name is required'); return }
     if (!dirty) { setToast('Nothing to save'); return }
     setError('')
@@ -331,6 +354,7 @@ export default function ProgramBuilder() {
   // and the full schedule. On failure nothing changed server-side, so the
   // draft stays as it is and the error shows here.
   async function save() {
+    if (!ready || !athletesReady || saving) return
     setConfirmOpen(false)
     setSaving(true); setError('')
     const { p_days, p_workouts } = buildSavePayload(days, draftWorkouts, weeks)
@@ -433,7 +457,7 @@ export default function ProgramBuilder() {
   const [selWeek, selDay] = activeCell ? [parseCellKey(activeCell).week, parseCellKey(activeCell).dayIdx] : [0, 0]
   const selCell = activeCell ? (days[activeCell] || EMPTY_CELL) : null
   const selWorkout = selCell ? cellWorkout(selCell) : null
-  const impact = activeCell ? impactForWeek({ athletes: onProgram, week: selWeek, weeks, today }) : null
+  const impact = activeCell && hasAthletes ? impactForWeek({ athletes: onProgram, week: selWeek, weeks, today }) : null
   const impactTone = impact && { amber: ['#E7A23E', 'rgba(231,162,62,.08)', 'rgba(231,162,62,.4)'], green: ['#4FB88A', 'rgba(79,184,138,.08)', 'rgba(79,184,138,.35)'], muted: ['var(--mu2)', 'var(--s2)', 'var(--br2)'] }[impact.tone]
 
   const setType = key => {
@@ -492,6 +516,12 @@ export default function ProgramBuilder() {
   const banners = (
     <>
       {error && <div ref={errorRef} role="alert" style={{ padding: '10px 12px', borderRadius: 10, background: 'rgba(226,105,90,.1)', border: '1px solid rgba(226,105,90,.35)', color: '#E2695A', fontSize: 12.5, lineHeight: 1.45 }}>{error}</div>}
+      {athletesError && (
+        <div>
+          <CollectionStatus name="athletes" error={athletesError} onRetry={fetchAthletes} />
+          <p style={{ fontSize: 12.5, color: 'var(--mu2)', lineHeight: 1.5 }}>You can keep editing. Saving is off until we can show who will see the change.</p>
+        </div>
+      )}
       {lastTool && (
         <div style={{ padding: '10px 12px', borderRadius: 10, background: 'rgba(199,228,92,.08)', border: '1px solid rgba(199,228,92,.28)', display: 'flex', alignItems: 'center', gap: 10 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -548,8 +578,9 @@ export default function ProgramBuilder() {
   const athletesCard = isEdit && (
     <Card style={{ padding: 16 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 8 }}>
-        <h2 style={{ fontSize: 15, fontWeight: 700 }}>On this program</h2><Label>{onProgram.length} athlete{onProgram.length === 1 ? '' : 's'}</Label>
+        <h2 style={{ fontSize: 15, fontWeight: 700 }}>On this program</h2>{hasAthletes && <Label>{onProgram.length} athlete{onProgram.length === 1 ? '' : 's'}</Label>}
       </div>
+      {!hasAthletes && <p style={{ fontSize: 13, color: 'var(--mu2)' }}>{athletesError ? 'Athletes couldn’t be loaded.' : 'Loading athletes…'}</p>}
       {onProgram.map(a => {
         const w = athleteWeek(a, weeks, today)
         return (
@@ -561,8 +592,8 @@ export default function ProgramBuilder() {
           </div>
         )
       })}
-      <Button onClick={() => setAssignOpen(o => !o)} aria-expanded={assignOpen} icon={assignOpen ? 'check' : 'plus'} style={{ marginTop: 8, width: '100%' }}>{assignOpen ? 'Done' : 'Assign athletes'}</Button>
-      {assignOpen && (
+      {hasAthletes && <Button onClick={() => setAssignOpen(o => !o)} aria-expanded={assignOpen} icon={assignOpen ? 'check' : 'plus'} style={{ marginTop: 8, width: '100%' }}>{assignOpen ? 'Done' : 'Assign athletes'}</Button>}
+      {hasAthletes && assignOpen && (
         <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
           {athletes.filter(a => a.active_program_id !== id).length === 0 && <div style={{ fontSize: 13, color: 'var(--mu2)', padding: 8 }}>Everyone is already on this program.</div>}
           {athletes.filter(a => a.active_program_id !== id).map(a => (
@@ -600,6 +631,20 @@ export default function ProgramBuilder() {
     </span>
   )
 
+  // Keyed so one guard lives through both screens: a save ends by reloading the
+  // program, and a move that was waiting for that save must still go ahead.
+  const unsavedGuard = <UnsavedChanges key="unsaved" dirty={dirty} saving={saving} noun="program" allowNavigation={allowCreatedRedirect} />
+
+  if (!ready) return (
+    <Layout>
+      <PlanTabs />
+      <div key="loading" style={{ padding: isMobile ? 16 : '24px 36px' }}>
+        <CollectionStatus name="program schedule" loading={!refreshing} refreshing={refreshing} error={loadError} onRetry={fetchProgram} />
+      </div>
+      {unsavedGuard}
+    </Layout>
+  )
+
   return (
     <Layout>
       <PlanTabs />
@@ -613,12 +658,12 @@ export default function ProgramBuilder() {
           </div>
           {!isMobile && statusChip}
           {toolsBtn}
-          <Button variant="primary" onClick={askSave} disabled={saving}>{saving ? 'Saving…' : isMobile ? 'Save' : 'Save program'}</Button>
+          <Button variant="primary" onClick={askSave} disabled={saving || !athletesReady}>{saving ? 'Saving…' : isMobile ? 'Save' : 'Save program'}</Button>
         </header>
 
         {isMobile && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--mu2)' }}>
-            {statusChip}<span style={{ flex: 1 }}>{weekSteppers} · {perWeek} sessions a week</span>{isEdit && <span>{onProgram.length} athletes</span>}
+            {statusChip}<span style={{ flex: 1 }}>{weekSteppers} · {perWeek} sessions a week</span>{isEdit && hasAthletes && <span>{onProgram.length} athletes</span>}
           </div>
         )}
 
@@ -743,7 +788,7 @@ export default function ProgramBuilder() {
       )}
 
       {toast && <UndoToast message={toast} onClose={() => setToast('')} />}
-      <UnsavedChanges dirty={dirty} saving={saving} noun="program" allowNavigation={allowCreatedRedirect} />
+      {unsavedGuard}
     </Layout>
   )
 }
