@@ -173,8 +173,9 @@ export function SearchBox({ value, onChange, placeholder, label, style }) {
   )
 }
 
-// Centered dialog on desktop, bottom sheet on phones.
-export function Dialog({ title, subtitle, onClose, children, footer, width = 480, busy }) {
+// Centered dialog on desktop, bottom sheet on phones. pinFooter keeps the footer
+// in view and scrolls the rest, for dialogs with long content.
+export function Dialog({ title, subtitle, onClose, children, footer, width = 480, busy, pinFooter }) {
   const ref = useRef(null)
   useEffect(() => {
     const dialog = ref.current
@@ -188,19 +189,22 @@ export function Dialog({ title, subtitle, onClose, children, footer, width = 480
       if (next?.isConnected) next.focus({ preventScroll: true })
     }
   }, [])
+  const content = <>
+    <header className="ui-dialog-header">
+      <div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
+      <Button aria-label={'Close ' + title} disabled={busy} onClick={onClose} style={{ minWidth: 44, minHeight: 44 }}>Close</Button>
+    </header>
+    {children}
+  </>
   return createPortal(
-    <dialog ref={ref} className="ui-dialog" aria-label={title} style={{ '--dialog-width': width + 'px' }}
+    <dialog ref={ref} className={pinFooter ? 'ui-dialog ui-dialog-pinned' : 'ui-dialog'} aria-label={title} style={{ '--dialog-width': width + 'px' }}
       onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!busy) onClose() }}
       onKeyDown={e => { if (e.key === 'Escape') e.stopPropagation() }}
       onClick={e => { if (e.target === e.currentTarget && !busy) {
         const r = e.currentTarget.getBoundingClientRect()
         if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) onClose()
       } }}>
-      <header className="ui-dialog-header">
-        <div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
-        <Button aria-label={'Close ' + title} disabled={busy} onClick={onClose} style={{ minWidth: 44, minHeight: 44 }}>Close</Button>
-      </header>
-      {children}
+      {pinFooter ? <div className="ui-dialog-scroll">{content}</div> : content}
       {footer && <div className="ui-dialog-footer">{footer}</div>}
     </dialog>, document.body)
 }

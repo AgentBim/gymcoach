@@ -54,3 +54,68 @@ export function prehabShortfall(found, pool) {
     ? 'Only ' + found + ' more prehab exercise matches these body parts, so just that one is added.'
     : 'No prehab exercises for these body parts are left to add.'
 }
+
+// A preview row keeps its key when its exercise is swapped, so the row, and
+// keyboard focus on it, stay put. on = ticked, note = why it could not be swapped.
+let rowSerial = 0
+export function toPreviewRow(ex) {
+  return { key: 'pick-' + ++rowSerial, kind: ex.category === 'prehab' ? 'prehab' : 'strength', ex, on: true, note: '' }
+}
+
+// One random exercise that isn't taken, or null. Exercises already swapped away
+// come back only when nothing else is left, longest gone first.
+function pickOne({ pool, kind, parts, taken, dropped }) {
+  const free = splitPool(pool)[kind].filter(e => e.id && parts.includes(e.muscle_group) && !taken.has(e.id))
+  const fresh = [...new Map(free.filter(e => !dropped.has(e.id)).map(e => [e.id, e])).values()]
+  if (fresh.length) return fresh[Math.floor(Math.random() * fresh.length)]
+  return free.sort((a, b) => dropped.get(a.id) - dropped.get(b.id))[0] || null
+}
+
+const takenBy = (rows, existingIds) => new Set([...existingIds, ...rows.map(row => row.ex.id)])
+function drop(dropped, id) { dropped.delete(id); dropped.set(id, Math.max(0, ...dropped.values()) + 1) }
+
+// Swaps the rows in `keys` in place and leaves the rest alone. A swap keeps the
+// row's body part while that is still chosen, or uses any chosen part when
+// matchPart is off. A row with no alternative keeps its exercise and says why.
+export function rerollRows({ rows, keys, pool, bodyParts, matchPart = true, existingIds = new Set(), dropped = new Map() }) {
+  const taken = takenBy(rows, existingIds)
+  const changed = new Map()
+  const partsFor = row => matchPart && bodyParts.includes(row.ex.muscle_group) ? [row.ex.muscle_group] : bodyParts
+  // Rows tied to one body part choose first, so a freer row can't take their only option.
+  const order = rows.filter(row => keys.has(row.key)).sort((a, b) => partsFor(a).length - partsFor(b).length)
+  let swapped = 0
+  for (const row of order) {
+    const parts = partsFor(row)
+    const ex = pickOne({ pool, kind: row.kind, parts, taken, dropped })
+    if (ex) { taken.add(ex.id); swapped++; changed.set(row.key, { ...row, ex, on: true, note: '' }) }
+    else changed.set(row.key, { ...row, note: 'No other ' + (parts.length === 1 ? parts[0] + ' ' : '') + (row.kind === 'prehab' ? 'prehab ' : '') + 'exercise ' + (parts.length === 1 ? '' : 'for these body parts ') + 'to swap in.' })
+  }
+  for (const row of order) if (changed.get(row.key).ex !== row.ex) drop(dropped, row.ex.id)
+  return { rows: rows.map(row => changed.get(row.key) || { ...row, note: '' }), swapped }
+}
+
+// Fits an existing preview to changed options: adds what is missing and drops
+// unticked main rows above the count. Ticked rows always stay.
+export function fillPreview({ rows, pool, bodyParts, count, includePrehab, existingIds = new Set(), dropped = new Map() }) {
+  const main = rows.filter(row => row.kind !== 'prehab')
+  const prehab = rows.filter(row => row.kind === 'prehab')
+  const over = Math.max(0, main.length - count)
+  const extra = new Set(main.filter(row => !row.on).reverse().slice(0, over))
+  for (const row of extra) drop(dropped, row.ex.id)
+  const kept = main.filter(row => !extra.has(row))
+  const taken = takenBy([...kept, ...prehab], existingIds)
+  const more = (kind, n) => {
+    const added = []
+    while (added.length < n) {
+      const ex = pickOne({ pool, kind, parts: bodyParts, taken, dropped })
+      if (!ex) break
+      taken.add(ex.id); added.push(toPreviewRow(ex))
+    }
+    return added
+  }
+  const newMain = more('strength', count - kept.length)
+  const newPrehab = !includePrehab ? [] : prehab.length ? more('prehab', PREHAB_COUNT - prehab.length)
+    : pickPrehab({ pool, bodyParts, existingIds: taken }).map(toPreviewRow)
+  const tidy = row => ({ ...row, note: '' })
+  return { rows: [...kept.map(tidy), ...newMain, ...prehab.map(tidy), ...newPrehab], main: newMain.length, prehab: newPrehab.length, removed: extra.size }
+}
