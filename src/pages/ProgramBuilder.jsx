@@ -11,6 +11,7 @@ import GenerateProgramModal from '../components/GenerateProgramModal'
 import CopyWeeksModal from '../components/CopyWeeksModal'
 import ProgramToolsSheet from '../components/ProgramToolsSheet'
 import FullProgramModal from '../components/FullProgramModal'
+import UnsavedChanges from '../components/UnsavedChanges'
 import { MUSCLE_COLORS } from '../lib/theme'
 import { todayLocal } from '../lib/streaks'
 import { nextMondayStr, fmtShort } from '../lib/dates'
@@ -285,21 +286,24 @@ export default function ProgramBuilder() {
     return null
   }
 
+  // UnsavedChanges guards every way out of a dirty draft. Only the redirect to
+  // a new program's own page after its first save goes straight through.
+  const createdPath = useRef(null)
+  const allowCreatedRedirect = ({ nextLocation, historyAction }) => !isEdit && Boolean(createdPath.current) &&
+    historyAction === 'REPLACE' && nextLocation.pathname === createdPath.current
+
   function leave() {
-    if (dirty && !window.confirm('You have unsaved changes to this program. Leave without saving?')) return
     navigate('/plan/programs')
   }
 
-  // Editing a workout leaves this page, which would lose the draft.
-  function viewWorkout(workoutId, { confirmIfDirty = false } = {}) {
+  function viewWorkout(workoutId) {
     if (!workoutId) return
-    if (confirmIfDirty && dirty && !window.confirm('You have unsaved changes to this program. Leave without saving?')) return
     navigate(`/plan/workouts/${workoutId}/edit`)
   }
 
-  function openPreview(workout, anchorEl, confirmIfDirty) {
+  function openPreview(workout, anchorEl) {
     if (!workout) return
-    setPreviewPanel({ workoutId: workout.id || null, draftRef: workout.draftRef || null, anchorRect: anchorEl.getBoundingClientRect(), confirmIfDirty })
+    setPreviewPanel({ workoutId: workout.id || null, draftRef: workout.draftRef || null, anchorRect: anchorEl.getBoundingClientRect() })
   }
 
   // ── save ──
@@ -345,7 +349,11 @@ export default function ProgramBuilder() {
     setSaving(false)
     if (saveError) { setError(saveError.message || 'Could not save the program'); return }
     setDirty(false)
-    if (!isEdit) { navigate(`/plan/programs/${data}`, { replace: true }); return }
+    if (!isEdit) {
+      createdPath.current = `/plan/programs/${data}`
+      navigate(createdPath.current, { replace: true })
+      return
+    }
     await Promise.all([fetchProgram(), fetchWorkouts()])
     setToast(onProgram.length ? `Saved. ${onProgram.length} athlete${onProgram.length === 1 ? '' : 's'} on it ${applyFrom === 'now' ? 'see it now' : 'see it from their next pass'}.` : 'Saved.')
   }
@@ -468,8 +476,8 @@ export default function ProgramBuilder() {
         </div>
       )}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        {selWorkout && <Button onClick={e => openPreview(selWorkout, e.currentTarget, true)}>Preview</Button>}
-        {selWorkout?.id && <Button onClick={() => viewWorkout(selWorkout.id, { confirmIfDirty: true })}>Edit workout</Button>}
+        {selWorkout && <Button onClick={e => openPreview(selWorkout, e.currentTarget)}>Preview</Button>}
+        {selWorkout?.id && <Button onClick={() => viewWorkout(selWorkout.id)}>Edit workout</Button>}
         {days[activeCell] && <Button variant="danger" onClick={() => { clearCell(activeCell); setActiveCell(null) }}>Clear</Button>}
       </div>
     </div>
@@ -717,7 +725,7 @@ export default function ProgramBuilder() {
           draftWorkout={previewDraft ? draftPreview(previewDraft, poolById) : null}
           anchorRect={previewPanel.anchorRect}
           onClose={() => setPreviewPanel(null)}
-          onEdit={() => viewWorkout(previewPanel.workoutId, { confirmIfDirty: previewPanel.confirmIfDirty })}
+          onEdit={() => viewWorkout(previewPanel.workoutId)}
         />
       )}
 
@@ -735,6 +743,7 @@ export default function ProgramBuilder() {
       )}
 
       {toast && <UndoToast message={toast} onClose={() => setToast('')} />}
+      <UnsavedChanges dirty={dirty} saving={saving} noun="program" allowNavigation={allowCreatedRedirect} />
     </Layout>
   )
 }
