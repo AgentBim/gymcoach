@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
@@ -11,17 +11,21 @@ import UnsavedChanges from '../components/UnsavedChanges'
 import { CollectionSkeleton, CollectionStatus } from '../components/CollectionLoading'
 import { useCollectionLoad } from '../hooks/useCollectionLoad'
 import GenerateWorkoutDialog from '../components/GenerateWorkoutDialog'
+import RandomizeDialog from '../components/RandomizeDialog'
+import QuickFillButton from '../components/QuickFillButton'
+import { useUndoToast } from '../hooks/useUndoToast'
+import { useQuickFillUndo } from '../hooks/useQuickFillUndo'
 import { MUSCLE_COLORS } from '../lib/theme'
-import { Button, Card, Chip, Dialog, EmptyState, Icon, Label, Pill, PillRow, SearchBox, UndoToast } from '../components/ui'
+import { Button, Card, Chip, Dialog, EmptyState, Icon, Label, Pill, PillRow, SearchBox } from '../components/ui'
 
 const GROUPS = ['All', 'Arms', 'Back', 'Legs', 'Core', 'Shoulders']
-const MUSCLE_GROUPS = GROUPS.slice(1)
 const EMPTY_EXERCISES = []
 
 const isTimed = it => !it.reps && !!it.duration_seconds
 const amount = it => (isTimed(it) ? it.duration_seconds : it.reps)
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 const doseOf = (it, suffix = true) => `${it.sets} × ${amount(it) || '–'}${isTimed(it) && suffix ? 's' : ''}`
+const countOf = n => `${n} exercise${n === 1 ? '' : 's'}`
 const catOf = e => e.category || 'strength'
 
 function toItem(ex) {
@@ -31,19 +35,6 @@ function toItem(ex) {
 function GroupChip({ g }) {
   const c = MUSCLE_COLORS[g] || { bg: 'var(--s2)', color: 'var(--mu2)' }
   return <span style={{ padding: '2px 9px', borderRadius: 20, fontSize: 11.5, fontWeight: 600, background: c.bg, color: c.color, whiteSpace: 'nowrap' }}>{g}</span>
-}
-
-// Balanced random pick: round-robin across muscle groups.
-function randomPick(all, count = 6) {
-  const pool = all.filter(e => catOf(e) === 'strength')
-  const byGroup = Object.fromEntries(MUSCLE_GROUPS.map(g => [g, pool.filter(e => e.muscle_group === g).sort(() => Math.random() - 0.5)]))
-  const out = []
-  const order = ['Legs', 'Back', 'Shoulders', 'Arms', 'Core', 'Legs']
-  for (let i = 0; out.length < count && i < count * 3; i++) {
-    const e = byGroup[order[i % order.length]].pop()
-    if (e) out.push(e)
-  }
-  return out
 }
 
 function Stepper({ label, value, onDown, onUp, unit, suffix = '' }) {
@@ -98,13 +89,29 @@ export default function WorkoutBuilder() {
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [fillOpen, setFillOpen] = useState(false)
+  // What a pressed Save still needs: 'name' or 'exercises'.
+  const [needs, setNeeds] = useState(null)
+  // Which Save was pressed, so its message appears beside it.
+  const [saveSpot, setSaveSpot] = useState('bar')
   const [showGenerator, setShowGenerator] = useState(false)
-  const fillTrigger = useRef(null)
+  const [showRandomize, setShowRandomize] = useState(false)
+  const nameInput = useRef(null)
+  const mainHeading = useRef(null)
+  const saveBar = useRef(null)
+  const [restores, setRestores] = useState(0)
+  const [saveBarHeight, setSaveBarHeight] = useState(0)
   const [libOpen, setLibOpen] = useState(false)
   const [expanded, setExpanded] = useState(null)
-  const [snapshot, setSnapshot] = useState(null)
-  const [toast, setToast] = useState('')
+  const { toast, say, offer } = useUndoToast({
+    // Phones and tablets keep Save fixed at the bottom; sit just above it.
+    bottomOffset: isMobile ? `calc(${saveBarHeight + (isPhone ? 75 : 10)}px + ${isPhone ? 'env(safe-area-inset-bottom)' : '0px'})` : undefined,
+  })
+  const fillUndo = useQuickFillUndo({ offer, say, apply: draft => {
+    change(() => { setSelected(draft.selected); setPrehab(draft.prehab); setExpanded(null) })
+    setRestores(n => n + 1)
+  } })
+  // Undo's own button has gone, so give keyboard users somewhere to continue from.
+  useEffect(() => { if (restores) mainHeading.current?.focus({ preventScroll: true }) }, [restores])
   const revision = useRef(0)
   const promotedId = useRef(null)
   const loadId = id === promotedId.current ? null : id
@@ -155,13 +162,15 @@ export default function WorkoutBuilder() {
     if (!exercise) { setIncomingError('That exercise is no longer available. Choose another from the library.'); return }
     const list = catOf(exercise) === 'prehab' ? 'prehab' : 'main'
     const existing = list === 'prehab' ? workoutLoad.data?.prehab : workoutLoad.data?.main
-    if (existing?.some(it => it.exercise.id === incomingId)) { setToast(exercise.name + ' is already in this workout.'); return }
+    if (existing?.some(it => it.exercise.id === incomingId)) { say(exercise.name + ' is already in this workout.'); return }
     ;(list === 'prehab' ? setPrehab : setSelected)(items => items.some(it => it.exercise.id === incomingId) ? items : [...items, toItem(exercise)])
     setDirty(true); setSaved(false)
-    setToast(exercise.name + ' added. Save the workout to keep it.')
+    say(exercise.name + ' added. Save the workout to keep it.')
   }, [incomingId, workoutLoad.hasData, workoutLoad.data, exerciseLoad.hasData, allExercises])
 
-  const touch = fn => { revision.current++; fn(); setDirty(true); setSaved(false) }
+  const change = fn => { revision.current++; fn(); setDirty(true); setSaved(false) }
+  // The coach's own change to the exercises, which Quick fill's Undo must not drop unasked.
+  const touch = fn => { fillUndo.touch(); change(fn) }
 
   const inMain = useMemo(() => new Set(selected.map(s => s.exercise.id)), [selected])
   const inPrehab = useMemo(() => new Set(prehab.map(s => s.exercise.id)), [prehab])
@@ -194,29 +203,32 @@ export default function WorkoutBuilder() {
     patch(idx, { [key]: clamp((Number(it[key]) || 0) + dir * step, 1, 120) })
   }
 
-  function randomize() {
-    setFillOpen(false)
-    setSnapshot({ selected, prehab })
-    const picks = randomPick(allExercises)
-    touch(() => setSelected(picks.map(toItem)))
-    setToast(`Randomized ${picks.length} exercises.`)
+  function randomize(picks) {
+    setShowRandomize(false)
+    if (!picks.length) return
+    fillUndo.begin({ selected, prehab }, { random: true })
+    change(() => { setSelected(picks.map(toItem)); setExpanded(null) })
+    fillUndo.offerUndo(selected.length
+      ? `Replaced ${countOf(selected.length)} with ${picks.length} random ${picks.length === 1 ? 'one' : 'ones'}.`
+      : `Added ${picks.length} random ${picks.length === 1 ? 'exercise' : 'exercises'}.`)
   }
   function addGenerated(picks) {
     const added = picks.filter(ex => !inWorkout.has(ex.id))
     setShowGenerator(false)
     if (!added.length) return
-    setSnapshot(null)
-    touch(() => setSelected(items => [...items, ...added.filter(ex => !items.some(it => it.exercise.id === ex.id)).map(toItem)]))
-    setToast('Added ' + added.length + ' exercise' + (added.length === 1 ? '' : 's') + '. Save the workout to keep your changes.')
-  }
-  function undo() {
-    touch(() => { setSelected(snapshot.selected); setPrehab(snapshot.prehab) })
-    setSnapshot(null); setToast('')
+    fillUndo.begin({ selected, prehab })
+    change(() => setSelected(items => [...items, ...added.filter(ex => !items.some(it => it.exercise.id === ex.id)).map(toItem)]))
+    fillUndo.offerUndo('Added ' + countOf(added.length) + '. Save the workout to keep your changes.')
   }
 
-  async function save() {
-    if (!ready || saving) return
-    setSaving(true); setError('')
+  async function save(spot) {
+    if (saving) return
+    setSaveSpot(spot); setError('')
+    const missing = !name.trim() ? 'name' : !selected.length ? 'exercises' : null
+    setNeeds(missing)
+    if (missing === 'name') nameInput.current?.focus()
+    if (missing || !ready) return
+    setSaving(true)
     const savingRevision = revision.current
     const shape = (list) => list.map((s, i) => ({
       exercise_id: s.exercise.id, position: i, sets: Number(s.sets) || 3,
@@ -231,7 +243,9 @@ export default function WorkoutBuilder() {
       setWorkoutId(data)
       const unchanged = savingRevision === revision.current
       setSaved(unchanged); setDirty(!unchanged)
-      setToast(unchanged ? `Saved ${name.trim()} · ${selected.length} exercises` : 'Saved earlier changes. Save again to keep your latest edits.')
+      // What was saved is the new starting point; Undo can't reverse a save.
+      fillUndo.forget()
+      say(unchanged ? `Saved ${name.trim()} · ${selected.length} exercises` : 'Saved earlier changes. Save again to keep your latest edits.')
       if (!workoutId) {
         promotedId.current = data
         navigate(`/plan/workouts/${data}/edit`, { replace: true, state: { workoutCreationKey: location.key } })
@@ -243,6 +257,20 @@ export default function WorkoutBuilder() {
   const backLabel = sourceProgram ? 'Program' : 'Workouts'
   const status = saved ? 'Saved' : ready ? 'Unsaved' : 'Draft'
   const statusTone = saved ? 'teal' : 'amber'
+
+  const needsName = needs === 'name' && !name.trim()
+  const saveProblem = error || (needs === 'exercises' && !selected.length ? 'Add at least one exercise to save.' : '')
+  useLayoutEffect(() => { setSaveBarHeight(saveBar.current?.offsetHeight || 0) }, [saveProblem, saveSpot, isMobile, isPhone, workoutLoad.hasData])
+  const problemAt = spot => saveProblem && saveSpot === spot && (
+    <p role="alert" style={{ flexBasis: '100%', margin: 0, fontSize: 13, fontWeight: 600, color: '#E2695A', textAlign: spot === 'top' ? 'right' : undefined }}>{saveProblem}</p>
+  )
+  const saveButton = (spot, style) => (
+    <Button variant="primary" onClick={() => save(spot)} disabled={saving || (!!incomingId && !exerciseLoad.hasData)} style={style}>{saving ? 'Saving…' : 'Save workout'}</Button>
+  )
+  const quickFill = centered => (
+    <QuickFillButton mainCount={selected.length} centered={centered} disabled={!exerciseLoad.hasData || saving}
+      onGenerate={() => setShowGenerator(true)} onRandomize={() => setShowRandomize(true)} />
+  )
 
   // ── pieces ──
   const libraryList = (
@@ -283,10 +311,15 @@ export default function WorkoutBuilder() {
 
   const mainCard = (
     <Card>
-      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', padding: '14px 16px' }}>
-        <h2 style={{ fontSize: 16, fontWeight: 700 }}>Main workout</h2><Label>{selected.length} exercises</Label>
+      <div style={{ display: 'flex', alignItems: isPhone ? 'center' : 'baseline', justifyContent: 'space-between', padding: '14px 16px' }}>
+        <h2 ref={mainHeading} tabIndex={-1} style={{ fontSize: 16, fontWeight: 700, outline: 'none' }}>Main workout</h2>
+        {/* Phones have no room for a labelled Quick fill beside the name, and show the count above. */}
+        {isPhone && selected.length > 0 ? quickFill() : <Label>{selected.length} exercises</Label>}
       </div>
-      {selected.length === 0 && <EmptyState title="Nothing here yet">{isMobile ? 'Add exercises, or use Quick fill.' : 'Pick exercises from the library, or use Quick fill.'}</EmptyState>}
+      {selected.length === 0 && <EmptyState title="Nothing here yet">
+        <p>{isMobile ? 'Add exercises, or let Quick fill pick some.' : 'Pick exercises from the library, or let Quick fill pick some.'}</p>
+        <div style={{ marginTop: 12 }}>{quickFill(true)}</div>
+      </EmptyState>}
       {selected.map((it, i) => {
         const open = !isMobile || expanded === i
         return (
@@ -366,33 +399,15 @@ export default function WorkoutBuilder() {
     </Card>
   )
 
-  const quickFill = (
-    <div ref={fillTrigger} style={{ position: 'relative' }}>
-      <Button onClick={() => setFillOpen(o => !o)} aria-haspopup="menu" aria-expanded={fillOpen} aria-label="Quick fill" disabled={!exerciseLoad.hasData} icon="tools">{isMobile ? '' : 'Quick fill'}</Button>
-      {fillOpen && (
-        <>
-          <div onClick={() => setFillOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 40 }} />
-          <div role="menu" aria-label="Quick fill" style={{ position: 'absolute', right: 0, top: 42, width: 290, zIndex: 41, background: 'var(--s2)', border: '1px solid var(--br2)', borderRadius: 10, padding: 4, boxShadow: '0 12px 32px rgba(0,0,0,.45)' }}>
-            {[['Generate by body part', 'Pick body parts and the exercise count', () => { fillTrigger.current?.querySelector('button')?.focus(); setFillOpen(false); setShowGenerator(true) }],
-              ['Randomize', '6 exercises, balanced across muscle groups', randomize]].map(([t, sub, fn]) => (
-              <button key={t} type="button" role="menuitem" onClick={fn} style={{ width: '100%', textAlign: 'left', padding: '10px 12px', border: 'none', borderRadius: 8, background: 'transparent', color: 'var(--tx)', cursor: 'pointer' }}>
-                <span style={{ display: 'block', fontSize: 14, fontWeight: 600 }}>{t}</span><span style={{ display: 'block', fontSize: 12, color: 'var(--mu2)', marginTop: 2 }}>{sub}</span>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
-  )
-
   const footerBar = (
     <Card style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+      {problemAt('bar')}
       <div style={{ flex: 1, minWidth: 200 }}>
         <div style={{ fontSize: 13.5, fontWeight: 600 }}>{selected.length} exercises · {prehab.length} prehab · about {minutes} min</div>
         <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>{groups.map(g => <GroupChip key={g} g={g} />)}</div>
       </div>
       <Link to={backTo} style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--mu2)', padding: '0 8px' }}>Cancel</Link>
-      <Button variant="primary" onClick={save} disabled={!ready || saving}>{saving ? 'Saving…' : 'Save workout'}</Button>
+      {saveButton('bar')}
     </Card>
   )
 
@@ -410,12 +425,15 @@ export default function WorkoutBuilder() {
         <header style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             {!isMobile && <Link to={backTo} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12.5, color: 'var(--mu2)', marginBottom: 4 }}><Icon name="back" size={14} />{backLabel}</Link>}
-            <input aria-label="Workout name" placeholder="Name this workout" value={name} onChange={e => touch(() => setName(e.target.value))}
-              style={{ width: '100%', background: 'transparent', border: 'none', outline: 'none', color: 'var(--tx)', fontFamily: 'var(--font-head)', fontSize: isMobile ? 26 : 36, fontWeight: 800, letterSpacing: '-.01em' }} />
+            <input ref={nameInput} aria-label="Workout name" aria-invalid={needsName || undefined} aria-describedby={needsName ? 'workout-name-problem' : undefined}
+              placeholder="Name this workout" value={name} onChange={e => change(() => setName(e.target.value))}
+              style={{ width: '100%', background: 'transparent', border: 'none', borderBottom: `2px solid ${needsName ? '#E2695A' : 'transparent'}`, outline: 'none', color: 'var(--tx)', fontFamily: 'var(--font-head)', fontSize: isMobile ? 26 : 36, fontWeight: 800, letterSpacing: '-.01em' }} />
+            {needsName && <p id="workout-name-problem" role="alert" style={{ fontSize: 13, fontWeight: 600, color: '#E2695A', marginTop: 4 }}>Name this workout to save it.</p>}
           </div>
           <Chip tone={statusTone}>{status}</Chip>
-          {quickFill}
-          {!isMobile && <Button variant="primary" onClick={save} disabled={!ready || saving}>{saving ? 'Saving…' : 'Save workout'}</Button>}
+          {!isPhone && quickFill()}
+          {!isMobile && saveButton('top')}
+          {!isMobile && problemAt('top')}
         </header>
 
         {isMobile && <div style={{ fontSize: 12.5, color: 'var(--mu2)' }}>{selected.length} exercises · {prehab.length} prehab · about {minutes} min</div>}
@@ -428,7 +446,6 @@ export default function WorkoutBuilder() {
         )}
         {incomingError && <p role="alert">{incomingError}</p>}
         {incomingId && !exerciseLoad.hasData && <CollectionStatus name="selected exercise" loading={exerciseLoad.loading} error={exerciseLoad.error} onRetry={exerciseLoad.reload} />}
-        {error && <p role="alert" style={{ fontSize: 13, color: '#E2695A' }}>{error}</p>}
 
         <div style={{ display: 'flex', gap: 18, alignItems: 'flex-start' }}>
           {!isMobile && <Card style={{ width: 380, flexShrink: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'sticky', top: 16 }}>{libraryList}</Card>}
@@ -441,9 +458,10 @@ export default function WorkoutBuilder() {
       </div>
 
       {isMobile && (
-        <div style={{ position: 'fixed', left: isPhone ? 0 : 220, right: 0, bottom: isPhone ? 'calc(65px + env(safe-area-inset-bottom))' : 0, zIndex: 90, display: 'flex', gap: 10, padding: '10px 16px', background: 'var(--s1)', borderTop: '1px solid var(--br)' }}>
+        <div ref={saveBar} style={{ position: 'fixed', flexWrap: 'wrap', left: isPhone ? 0 : 220, right: 0, bottom: isPhone ? 'calc(65px + env(safe-area-inset-bottom))' : 0, zIndex: 90, display: 'flex', gap: 10, padding: '10px 16px', background: 'var(--s1)', borderTop: '1px solid var(--br)' }}>
+          {problemAt('bar')}
           <Button onClick={() => navigate(backTo)} style={{ flex: 1 }}>Cancel</Button>
-          <Button variant="primary" onClick={save} disabled={!ready || saving} style={{ flex: 2 }}>{saving ? 'Saving…' : 'Save workout'}</Button>
+          {saveButton('bar', { flex: 2 })}
         </div>
       )}
 
@@ -454,7 +472,9 @@ export default function WorkoutBuilder() {
       )}
 
       {showGenerator && <GenerateWorkoutDialog pool={allExercises} existingIds={inWorkout} onClose={() => setShowGenerator(false)} onAdd={addGenerated} />}
-      {toast && <UndoToast bottomOffset={isPhone ? 'calc(135px + env(safe-area-inset-bottom))' : isMobile ? '76px' : undefined} message={toast} onUndo={snapshot ? undo : undefined} onClose={() => { setToast(''); setSnapshot(null) }} />}
+      {showRandomize && <RandomizeDialog pool={allExercises} mainCount={selected.length} prehabCount={prehab.length} onClose={() => setShowRandomize(false)} onConfirm={randomize} />}
+      {fillUndo.dialog}
+      {toast}
     </Layout>
   )
 }

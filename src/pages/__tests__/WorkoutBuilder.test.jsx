@@ -183,3 +183,133 @@ describe('standalone workout generation', () => {
     expect(api.rpc).not.toHaveBeenCalled()
   })
 })
+
+describe('Quick fill', () => {
+  const lib = ['Arms', 'Back', 'Legs', 'Core', 'Shoulders'].flatMap(g => [1, 2, 3].map(n => ({ ...strength, id: g + n, name: g + ' move ' + n, muscle_group: g })))
+  const saved = () => ({ id: 'existing', name: 'Prep A', workout_exercises: [
+    { exercises: strength, sets: 5, reps: 12, rest_seconds: 90, position: 0 }, { exercises: { ...strength, id: 'mine', name: 'My own lift' }, sets: 4, reps: 6, rest_seconds: 120, position: 1 },
+  ], workout_prehab: [{ exercises: prehab, sets: 1, reps: 3, rest_seconds: 10, position: 0 }] })
+  const page = () => document.querySelector('main').textContent
+  const choose = async name => { await click(button('Quick fill')); await click([...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.startsWith(name))) }
+  const randomize = async () => { await choose('Randomize'); await click(document.querySelector('dialog .ui-dialog-footer button:last-child')) }
+  const toast = () => document.querySelector('.ui-toast')?.textContent
+  const typeName = value => act(async () => Simulate.change(document.querySelector('input[aria-label="Workout name"]'), { target: { value } }))
+  const openSaved = async () => { exerciseRows = [strength, prehab, ...lib]; existing = saved(); await mount('/plan/workouts/existing/edit') }
+
+  it('says what Randomize replaces and changes nothing until the coach agrees', async () => {
+    await openSaved()
+    await click(button('Quick fill'))
+    expect(document.querySelector('[role=menu]').textContent).toContain('Replaces your 2 exercises')
+    await click([...document.querySelectorAll('[role=menuitem]')][1])
+    const dialog = document.querySelector('dialog[open]')
+    expect(dialog.textContent).toContain('This replaces your 2 exercises')
+    expect(dialog.textContent).toContain('Your 1 prehab exercise stays')
+    await click(button('Close Randomize workout'))
+    expect(page()).toContain('My own lift')
+    await randomize()
+    expect(page()).toContain('6 exercises · 1 prehab')
+    expect(page()).not.toContain('My own lift')
+  })
+  it('undoes repeated Randomize and a later Generate back to the original', async () => {
+    await openSaved()
+    await randomize(); await randomize()
+    await choose('Generate'); await click(button('Full body')); await click(button('Preview exercises'))
+    await click([...document.querySelectorAll('dialog button')].find(b => /^Add \d/.test(b.textContent)))
+    expect(page()).toContain('12 exercises')
+    await click(button('Undo'))
+    expect(page()).toContain('2 exercises · 1 prehab')
+    await click(button('Save workout'))
+    expect(api.rpc.mock.calls[0][1].p_exercises.map(e => [e.exercise_id, e.sets, e.rest_seconds])).toEqual([['bridge', 5, 90], ['mine', 4, 120]])
+  })
+  it('undoes a Generate on its own', async () => {
+    await openSaved()
+    await choose('Generate'); await click(button('Core')); await click(button('Preview exercises')); await click(button('Add 3 to workout'))
+    expect(page()).toContain('5 exercises')
+    await click(button('Undo'))
+    expect(page()).toContain('2 exercises · 1 prehab')
+  })
+  it('restarts the ten seconds each time', async () => {
+    await openSaved()
+    const setTimer = vi.spyOn(globalThis, 'setTimeout')
+    const timers = () => setTimer.mock.calls.filter(call => call[1] === 10000).length
+    await randomize(); const first = timers()
+    await randomize()
+    expect(first).toBeGreaterThan(0)
+    expect(timers()).toBeGreaterThan(first)
+    setTimer.mockRestore()
+  })
+  it('asks before Undo drops changes made after a fill, and can return to them', async () => {
+    await openSaved()
+    await randomize()
+    await click(button('Remove Cat Cow'))
+    await click(button('Undo'))
+    expect(document.querySelector('dialog[open]').textContent).toContain('You made changes after using Quick fill')
+    await click(button('Keep current workout'))
+    expect(page()).toContain('6 exercises · 0 prehab')
+    const kept = page().match(/\w+ move \d/g)
+    await randomize()
+    await click(button('Undo')); await click(button('Go back to my edited version'))
+    expect(page().match(/\w+ move \d/g)).toEqual(kept)
+    await click(button('Undo')); await click(button('Go back to original'))
+    expect(page()).toContain('My own lift')
+    expect(page()).toContain('2 exercises · 1 prehab')
+  })
+  it('does not treat a new name as something Undo would lose', async () => {
+    await openSaved(); await randomize(); await typeName('Renamed'); await click(button('Undo'))
+    expect(document.querySelector('dialog[open]')).toBeNull()
+    expect(page()).toContain('My own lift')
+    expect(document.querySelector('input[aria-label="Workout name"]').value).toBe('Renamed')
+  })
+  it('drops Undo once the workout is saved', async () => {
+    await openSaved(); await randomize(); await click(button('Save workout'))
+    expect(toast()).toContain('Saved Prep A')
+    expect(button('Undo')).toBeUndefined()
+  })
+  it('never replaces a workout with nothing', async () => {
+    await openSaved(); await act(async () => root.unmount()); router.dispose(); root = createRoot(host)
+    exerciseRows = [prehab]; await mount('/plan/workouts/existing/edit')
+    await choose('Randomize')
+    const dialog = document.querySelector('dialog[open]')
+    expect(dialog.textContent).toContain('no strength exercises')
+    expect(dialog.querySelector('.ui-dialog-footer button:last-child').disabled).toBe(true)
+    await click(dialog.querySelector('.ui-dialog-footer button'))
+    expect(page()).toContain('2 exercises · 1 prehab')
+  })
+  it('labels Quick fill in the empty workout', async () => {
+    await mount('/plan/workouts/new')
+    expect([...document.querySelectorAll('button')].filter(b => b.textContent === 'Quick fill')).toHaveLength(1)
+  })
+  it('keeps unselected body parts on the shared button colours, before and after choosing', async () => {
+    await openSaved(); await choose('Generate')
+    const plain = button('Preview exercises').style
+    for (const part of ['Legs', 'Full body']) {
+      expect(button(part).style.color).toBe(plain.color)
+      await click(button(part))
+      expect(button(part).style.color).toBe('var(--ac)')
+      expect(button(part).style.border).toContain('var(--ac)')
+      await click(button(part))
+      expect(button(part).style.color).toBe(plain.color)
+      expect(button(part).style.border).toBe(plain.border)
+    }
+  })
+  it('explains a missing name or exercise and goes to the name field', async () => {
+    exerciseRows = lib
+    await mount('/plan/workouts/new')
+    await click(button('Save workout'))
+    const input = document.querySelector('input[aria-label="Workout name"]')
+    expect(document.activeElement).toBe(input)
+    expect(document.getElementById(input.getAttribute('aria-describedby')).textContent).toBe('Name this workout to save it.')
+    await typeName('New one'); await click(button('Save workout'))
+    expect(document.querySelector('[role=alert]').textContent).toBe('Add at least one exercise to save.')
+    expect(api.rpc).not.toHaveBeenCalled()
+  })
+  it('shows a failed save beside Save and still offers Undo', async () => {
+    await openSaved(); await randomize()
+    api.rpc.mockResolvedValueOnce({ error: { message: 'Offline' } })
+    await click(button('Save workout'))
+    expect(button('Save workout').parentElement.querySelector('[role=alert]').textContent).toContain('Could not save the workout')
+    expect(button('Undo')).toBeTruthy()
+    await click(button('Save workout'))
+    expect(document.querySelector('[role=alert]')).toBeNull()
+  })
+})

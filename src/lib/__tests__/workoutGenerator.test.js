@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { previewWorkoutExercises } from '../workoutGenerator'
+import { previewWorkoutExercises, randomPick } from '../workoutGenerator'
 
 const row = (id, muscle_group, category = 'strength') => ({ id, muscle_group, category })
 const pool = [
@@ -25,5 +25,16 @@ describe('standalone workout generator', () => {
     expect(previewWorkoutExercises({ pool, bodyParts: ['Shoulders'], count: 6 })).toEqual({ picks: [], available: 0, missing: 6 })
     expect(previewWorkoutExercises({ pool, bodyParts: [], count: 6 })).toEqual({ picks: [], available: 0, missing: 0 })
     expect(previewWorkoutExercises({ pool, bodyParts: ['Legs'], count: 11 }).picks).toEqual([])
+  })
+})
+
+describe('randomPick', () => {
+  it('covers every body part, and uses all of a small library without repeats', () => {
+    const full = ['Arms', 'Back', 'Legs', 'Core', 'Shoulders'].flatMap(g => [1, 2, 3].map(n => row(g + n, g)))
+    expect(new Set(randomPick(full).map(x => x.muscle_group)).size).toBe(5)
+    expect(randomPick(full)).toHaveLength(6)
+    expect(randomPick([1, 2, 3, 4, 5].map(n => row('a' + n, 'Arms')))).toHaveLength(5)
+    expect(randomPick(pool).map(x => x.id).sort()).toEqual(['bridge', 'plank', 'row', 'squat', 'step'])
+    expect(randomPick([row('warm-up', 'Legs', 'prehab')])).toEqual([])
   })
 })

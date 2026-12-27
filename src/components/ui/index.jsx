@@ -181,8 +181,11 @@ export function Dialog({ title, subtitle, onClose, children, footer, width = 480
     const opener = document.activeElement
     dialog.showModal()
     return () => {
+      // Something may have taken focus on purpose, such as a toast's Undo.
+      const active = document.activeElement
+      const next = active && active !== document.body && !dialog.contains(active) ? active : opener
       dialog.close()
-      if (opener?.isConnected) opener.focus({ preventScroll: true })
+      if (next?.isConnected) next.focus({ preventScroll: true })
     }
   }, [])
   return createPortal(

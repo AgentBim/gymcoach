@@ -3,11 +3,15 @@ import { MUSCLE_GROUPS } from '../lib/programGenerator'
 import { previewWorkoutExercises, WORKOUT_GENERATOR_COUNTS } from '../lib/workoutGenerator'
 import { Button, Dialog } from './ui'
 
+// Set the whole border: clearing borderColor alone would leave it black.
+const choice = active => ({ minHeight: 44, ...(active && { color: 'var(--ac)', border: '1px solid var(--ac)', background: 'rgba(199,228,92,.12)' }) })
+
 export default function GenerateWorkoutDialog({ pool, existingIds, onClose, onAdd }) {
   const [bodyParts, setBodyParts] = useState([])
   const [count, setCount] = useState(6)
   const [preview, setPreview] = useState(null)
   const [skipped, setSkipped] = useState(new Set())
+  const fullBody = bodyParts.length === MUSCLE_GROUPS.length
   const picks = (preview?.picks || []).filter(ex => !existingIds.has(ex.id) && !skipped.has(ex.id))
 
   function toggleGroup(group) {
@@ -38,15 +42,13 @@ export default function GenerateWorkoutDialog({ pool, existingIds, onClose, onAd
         <fieldset style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           <legend style={{ fontWeight: 700, marginBottom: 8 }}>Body parts</legend>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            <Button aria-pressed={bodyParts.length === MUSCLE_GROUPS.length}
-              onClick={() => { setBodyParts(bodyParts.length === MUSCLE_GROUPS.length ? [] : [...MUSCLE_GROUPS]); setPreview(null) }}
-              style={{ minHeight: 44, borderColor: bodyParts.length === MUSCLE_GROUPS.length ? 'var(--ac)' : undefined }}>
+            <Button aria-pressed={fullBody} style={choice(fullBody)}
+              onClick={() => { setBodyParts(fullBody ? [] : [...MUSCLE_GROUPS]); setPreview(null) }}>
               Full body
             </Button>
             {MUSCLE_GROUPS.map(group => {
               const active = bodyParts.includes(group)
-              return <Button key={group} aria-pressed={active} onClick={() => toggleGroup(group)}
-                style={{ minHeight: 44, color: active ? 'var(--ac)' : undefined, borderColor: active ? 'var(--ac)' : undefined }}>{group}</Button>
+              return <Button key={group} aria-pressed={active} onClick={() => toggleGroup(group)} style={choice(active)}>{group}</Button>
             })}
           </div>
         </fieldset>
@@ -62,7 +64,7 @@ export default function GenerateWorkoutDialog({ pool, existingIds, onClose, onAd
             <h3 style={{ fontSize: 14, marginBottom: 6 }}>Preview</h3>
             <p role="status" style={{ fontSize: 13, color: 'var(--mu2)', margin: '0 0 8px' }}>
               {preview.missing
-                ? 'Only ' + preview.picks.length + ' of ' + count + ' requested exercises match and are not already in the workout. Choose more body parts or reduce the count.'
+                ? 'Only ' + preview.picks.length + ' of ' + count + ' requested exercises match and are not already in the workout. ' + (fullBody ? 'Reduce the count, or add exercises to your library.' : 'Choose more body parts or reduce the count.')
                 : 'Found ' + count + ' matching exercises. Uncheck any you want to leave out.'}
             </p>
             {preview.picks.map(ex => (
