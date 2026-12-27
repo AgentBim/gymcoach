@@ -18,13 +18,16 @@ const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
 const text = () => host.textContent
 const named = name => [...host.querySelectorAll('button')].find(el => el.getAttribute('aria-label') === name || el.textContent.trim() === name)
 async function tap(name) { expect(named(name), name).toBeTruthy(); await act(async () => named(name).click()); await settle() }
+// The draft's key is hashed off the main thread, so wait on real time.
+async function opened() {
+  for (const start = Date.now(); Date.now() - start < 3000 && !named('Start workout →') && !named('Try again') && !text().includes('not found');) {
+    await new Promise(resolve => setImmediate(resolve)); await settle()
+  }
+}
 async function open(token = TOKEN) {
   root = createRoot(host)
   await act(async () => root.render(<MemoryRouter key={token} initialEntries={['/share/' + token]}><Routes><Route path="/share/:token" element={<AthleteView />} /></Routes></MemoryRouter>))
-  // The draft's key is hashed off the main thread.
-  for (let i = 0; i < 20 && !named('Start workout →') && !named('Try again') && !text().includes('not found'); i++) {
-    await new Promise(resolve => setImmediate(resolve)); await settle()
-  }
+  await opened()
 }
 const refresh = async token => { await act(async () => root.unmount()); await open(token) }
 async function finish() {
@@ -194,7 +197,7 @@ describe('keeping the answers', () => {
     await open()
     expect(text()).toContain('Couldn’t load this workout')
     checks = working; await tap('Try again')
-    for (let i = 0; i < 20 && !named('Start workout →'); i++) { await new Promise(resolve => setImmediate(resolve)); await settle() }
+    await opened()
     expect(named('Start workout →')).toBeTruthy()
   })
 })
