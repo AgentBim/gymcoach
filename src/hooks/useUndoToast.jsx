@@ -9,11 +9,13 @@ export class CannotRestore extends Error {}
 
 // The page's toast, plus Undo for a removal that has already happened.
 // restore() puts it back and throws if it couldn't; the coach can then retry.
-export function useUndoToast() {
+export function useUndoToast({ bottomOffset } = {}) {
   const [toast, setToast] = useState(null)
   const count = useRef(0)
   const show = next => setToast({ ...next, id: ++count.current })
-  const say = message => show({ message })
+  const say = message => (message ? show({ message }) : setToast(null))
+  // For an undo that happens at once on this page, with nothing to wait for.
+  const offer = ({ message, onUndo }) => show({ message, onUndo, ms: UNDO_MS, autoFocus: usingKeyboard() })
 
   function offerUndo({ message, restore, restored, failed }) {
     let running = false
@@ -32,9 +34,9 @@ export function useUndoToast() {
       }
       running = false
     }
-    show({ message, onUndo: undo, ms: UNDO_MS, autoFocus: usingKeyboard() })
+    offer({ message, onUndo: undo })
   }
 
   const { id, ...props } = toast || {}
-  return { say, offerUndo, toast: toast && <UndoToast key={id} {...props} onClose={() => setToast(null)} /> }
+  return { say, offer, offerUndo, toast: toast && <UndoToast key={id} bottomOffset={bottomOffset} {...props} onClose={() => setToast(null)} /> }
 }
