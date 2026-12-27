@@ -109,8 +109,8 @@ create policy "Coaches manage own thread state" on public.thread_state
 
 create policy "athletes manage own thread state" on public.thread_state
   for all to authenticated
-  using (exists (select 1 from public.athletes a where a.id = athlete_id and a.user_id = auth.uid()))
-  with check (exists (select 1 from public.athletes a where a.id = athlete_id and a.user_id = auth.uid() and a.coach_id = schedule_requests.coach_id));
+  using (exists (select 1 from public.athletes a where a.id = thread_state.athlete_id and a.user_id = auth.uid()))
+  with check (exists (select 1 from public.athletes a where a.id = thread_state.athlete_id and a.user_id = auth.uid() and a.coach_id = thread_state.coach_id));
 
 -- Coach sends a message into an athlete's thread. Sending counts as reading.
 create or replace function public.send_coach_message(p_athlete_id uuid, p_body text)

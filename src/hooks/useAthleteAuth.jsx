@@ -1,4 +1,4 @@
-import { useState, useEffect, createContext, useContext, useCallback } from 'react'
+import { useState, useEffect, createContext, useContext, useCallback, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 import { ATHLETE_PORTAL_PROFILE } from '../lib/athleteProfile'
 import { finishPendingAthleteInvite, PENDING_INVITE_KEY } from '../lib/athleteInvite'
@@ -15,27 +15,42 @@ export function AthleteAuthProvider({ children }) {
   const [athlete, setAthlete] = useState(null)
   const [loading, setLoading] = useState(true)
 
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setUser(session?.user ?? null)
-      if (session?.user) fetchAthlete(session.user.id)
-      else setLoading(false)
-    })
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null)
-      if (session?.user) fetchAthlete(session.user.id)
-      else { setAthlete(null); setLoading(false) }
-    })
-
-    return () => subscription.unsubscribe()
-  }, [])
+  const activeUser = useRef(null)
+  const requestVersion = useRef(0)
 
   async function fetchAthlete(userId) {
-    const { data } = await supabase.from('athletes').select(ATHLETE_PORTAL_PROFILE).eq('user_id', userId).single()
-    setAthlete(data)
+    const request = ++requestVersion.current
+    const { data, error } = await supabase.from('athletes').select(ATHLETE_PORTAL_PROFILE).eq('user_id', userId).maybeSingle()
+    if (request !== requestVersion.current || activeUser.current !== userId) return
+    if (!error) setAthlete(data)
     setLoading(false)
   }
+
+  useEffect(() => {
+    let disposed = false
+    let sawAuthEvent = false
+    function applySession(session) {
+      if (disposed) return
+      const nextUser = session?.user ?? null
+      const nextId = nextUser?.id ?? null
+      if (activeUser.current !== nextId) {
+        activeUser.current = nextId
+        setAthlete(null)
+        setLoading(Boolean(nextId))
+      }
+      setUser(nextUser)
+      if (nextId) fetchAthlete(nextId)
+      else { requestVersion.current++; setLoading(false) }
+    }
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      sawAuthEvent = true
+      applySession(session)
+    })
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!sawAuthEvent) applySession(session)
+    })
+    return () => { disposed = true; activeUser.current = null; requestVersion.current++; subscription.unsubscribe() }
+  }, [])
 
   async function signIn(email, password) {
     const { data, error } = await supabase.auth.signInWithPassword({ email, password })
@@ -67,7 +82,11 @@ export function AthleteAuthProvider({ children }) {
       clear: () => { try { localStorage.removeItem(PENDING_INVITE_KEY) } catch { /* Linking already succeeded. */ } },
     })
     if (linked.athlete) {
-      setAthlete(linked.athlete)
+      if (activeUser.current === data.user.id) {
+        requestVersion.current++
+        setAthlete(linked.athlete)
+        setLoading(false)
+      }
       return { error: null }
     }
     await supabase.auth.signOut()

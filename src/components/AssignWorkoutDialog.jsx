@@ -12,14 +12,16 @@ export default function AssignWorkoutDialog({ athletes, coachId, onClose, onDone
   useEffect(() => {
     supabase.from('workouts').select('id, name, workout_exercises(id)')
       .eq('coach_id', coachId).eq('program_generated', false).is('archived_at', null).order('name')
-      .then(({ data }) => setWorkouts(data || []))
+      .then(({ data, error: failure }) => {
+        if (failure) setError('Could not load workouts. Reopen this dialog to retry.')
+        else setWorkouts(data)
+      })
   }, [])
 
   async function confirm() {
     setSaving(true)
     setError('')
-    const { error: e } = await supabase.from('workout_assignments')
-      .upsert(athletes.map(a => ({ workout_id: pick.id, athlete_id: a.id, coach_id: coachId, revoked_at: null })), { onConflict: 'workout_id,athlete_id' })
+    const { error: e } = await supabase.rpc('assign_workout_roster', { p_workout_id: pick.id, p_add: athletes.map(a => a.id) })
     setSaving(false)
     if (e) { setError(e.message); return }
     onDone(`${pick.name} assigned to ${athletes.length} athlete${athletes.length === 1 ? '' : 's'}`)
@@ -27,7 +29,7 @@ export default function AssignWorkoutDialog({ athletes, coachId, onClose, onDone
   }
 
   return (
-    <Dialog title="Assign a workout" subtitle={`To ${athletes.map(a => a.full_name).join(', ')}. They see it in their portal today.`} onClose={onClose} busy={saving}
+    <Dialog title="Assign a workout" subtitle={`To ${athletes.map(a => a.full_name).join(', ')}. Expired assignments get a new link.`} onClose={onClose} busy={saving}
       footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={confirm} disabled={!pick || saving}>{saving ? 'Assigning…' : 'Assign'}</Button></>}>
       <div role="radiogroup" aria-label="Workout" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {workouts && workouts.length === 0 && <EmptyState>No workouts yet. Build one under Plan.</EmptyState>}

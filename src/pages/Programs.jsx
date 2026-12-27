@@ -71,7 +71,7 @@ export default function Programs() {
         .select('*, program_days(week_number, day_of_week, day_type, workout_id), athletes!athletes_active_program_id_fkey(id, full_name)')
         .eq('coach_id', user.id)
         .order('created_at', { ascending: false }).abortSignal(signal),
-      supabase.from('athletes').select('id, full_name, active_program_id').eq('coach_id', user.id).order('full_name').abortSignal(signal),
+      supabase.from('athletes').select('id, full_name, active_program_id, program_started_on').eq('coach_id', user.id).order('full_name').abortSignal(signal),
     ])
     const failure = [pRes, aRes].find(r => r.error)?.error
     if (failure) throw failure
@@ -90,21 +90,20 @@ export default function Programs() {
   // ── assign athletes (mockup "Assign" dialog) ──
   const startDate = nextMondayStr(todayLocal())
   function openAssign(p) {
-    setAssignFor(p)
-    setDraft(new Set((p.athletes || []).map(a => a.id)))
+    const roster = allAthletes
+    setAssignFor({ ...p, roster })
+    setDraft(new Set(roster.filter(a => a.active_program_id === p.id).map(a => a.id)))
   }
   async function saveAssign() {
     setSavingAssign(true)
-    const before = new Set((assignFor.athletes || []).map(a => a.id))
-    const added = [...draft].filter(id => !before.has(id))
-    const removed = [...before].filter(id => !draft.has(id))
-    const ops = []
-    if (added.length) ops.push(supabase.from('athletes').update({ active_program_id: assignFor.id, program_started_on: startDate }).in('id', added))
-    if (removed.length) ops.push(supabase.from('athletes').update({ active_program_id: null, program_started_on: null }).in('id', removed))
-    const results = await Promise.all(ops)
+    const changes = assignFor.roster
+      .filter(a => (a.active_program_id === assignFor.id) !== draft.has(a.id))
+      .map(a => ({ id: a.id, previous_program: a.active_program_id, previous_start: a.program_started_on, assigned: draft.has(a.id) }))
+    const { error: err } = await supabase.rpc('assign_program_roster', {
+      p_program_id: assignFor.id, p_start: startDate, p_changes: changes,
+    })
     setSavingAssign(false)
-    const err = results.find(r => r.error)?.error
-    if (err) { setToast(err.message || 'Could not save'); return }
+    if (err) { setToast(err.message || 'Could not save'); setAssignFor(null); fetchPrograms(); return }
     setToast(draft.size ? `Assigned to ${draft.size} athlete${draft.size === 1 ? '' : 's'}` : 'Nobody assigned')
     setAssignFor(null)
     fetchPrograms()
@@ -260,8 +259,8 @@ export default function Programs() {
         <Dialog title={`Assign ${assignFor.name}`} subtitle={`New athletes start next Monday, ${fmtShort(startDate)}. People already on another program are moved over.`} onClose={() => setAssignFor(null)} busy={savingAssign}
           footer={<><Button onClick={() => setAssignFor(null)}>Cancel</Button><Button variant="primary" onClick={saveAssign} disabled={savingAssign}>{savingAssign ? 'Saving…' : 'Save'}</Button></>}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {allAthletes.length === 0 && <EmptyState>No athletes yet.</EmptyState>}
-            {allAthletes.map(a => {
+            {assignFor.roster.length === 0 && <EmptyState>No athletes yet.</EmptyState>}
+            {assignFor.roster.map(a => {
               const other = programOf(a.id)
               const elsewhere = other && other.id !== assignFor.id && !draft.has(a.id)
               return (

@@ -20,8 +20,10 @@ export default function AthleteCoach() {
 
   // Opening the thread marks it read.
   useEffect(() => {
-    if (p.coachUnread) supabase.rpc('mark_thread_read').then(() => p.refresh())
-  }, [p.coachUnread])
+    if (p.coachUnread) supabase.rpc('mark_thread_read').then(({ error }) => {
+      if (!error) p.reloadMessages()
+    })
+  }, [p.coachUnread, p.reloadMessages])
 
   const items = [
     ...p.messages.map(m => ({ type: 'message', id: m.id, at: m.created_at, m })),
@@ -32,13 +34,13 @@ export default function AthleteCoach() {
 
   async function send(text) {
     const body = (text ?? draft).trim()
-    if (!body) return
+    if (!body || !p.messagingReady) return
     setSending(true); setError('')
     const { error: e } = await supabase.rpc('send_athlete_message', { p_body: body })
     setSending(false)
     if (e) { setError(e.message); return }
     setDraft('')
-    p.refresh()
+    p.reloadMessages()
   }
 
   let lastDay = ''
@@ -50,7 +52,8 @@ export default function AthleteCoach() {
       </header>
 
       <div style={{ flex: 1, padding: '16px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {items.length === 0 && <div style={{ textAlign: 'center', fontSize: 14, color: 'var(--mu2)', padding: 30 }}>No messages yet. Say hello to Coach {coachFirst}.</div>}
+        {p.messagingError && <p role="alert">Messages could not load. <Button onClick={p.reloadMessages}>Retry</Button></p>}
+        {p.messagingReady && items.length === 0 && <div style={{ textAlign: 'center', fontSize: 14, color: 'var(--mu2)', padding: 30 }}>No messages yet. Say hello to Coach {coachFirst}.</div>}
         {items.map(it => {
           const d = dayLabel(it.at.slice(0, 10), today)
           const head = d !== lastDay ? <div key={'d' + it.id} style={{ textAlign: 'center', margin: '6px 0' }}><Label>{d}</Label></div> : null
@@ -89,12 +92,12 @@ export default function AthleteCoach() {
       <div style={{ position: 'fixed', left: 0, right: 0, bottom: 'calc(64px + env(safe-area-inset-bottom))', background: 'var(--s1)', borderTop: '1px solid var(--br)', padding: '10px 16px' }}>
         <div style={{ maxWidth: 600, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ display: 'flex', gap: 8, overflowX: 'auto' }}>
-            {QUICK.map(q => <button key={q} type="button" onClick={() => send(q)} disabled={sending} style={{ minHeight: 36, padding: '0 14px', borderRadius: 18, border: '1px solid var(--br2)', background: 'transparent', color: 'var(--tx)', fontSize: 13, whiteSpace: 'nowrap', cursor: 'pointer' }}>{q}</button>)}
+            {QUICK.map(q => <button key={q} type="button" onClick={() => send(q)} disabled={sending || !p.messagingReady} style={{ minHeight: 36, padding: '0 14px', borderRadius: 18, border: '1px solid var(--br2)', background: 'transparent', color: 'var(--tx)', fontSize: 13, whiteSpace: 'nowrap', cursor: 'pointer' }}>{q}</button>)}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <input aria-label="Message your coach" placeholder={`Message Coach ${coachFirst}`} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') send() }}
               style={{ flex: 1, minHeight: 46, background: 'var(--bg)', border: '1px solid var(--br2)', borderRadius: 23, color: 'var(--tx)', padding: '0 16px', fontSize: 15, outline: 'none' }} />
-            <Button variant="primary" aria-label="Send" onClick={() => send()} disabled={!draft.trim() || sending} style={{ width: 46, minHeight: 46, padding: 0, borderRadius: 23 }}><Icon name="send" size={20} /></Button>
+            <Button variant="primary" aria-label="Send" onClick={() => send()} disabled={!draft.trim() || sending || !p.messagingReady} style={{ width: 46, minHeight: 46, padding: 0, borderRadius: 23 }}><Icon name="send" size={20} /></Button>
           </div>
           {error && <p role="alert" style={{ fontSize: 12.5, color: '#E2695A' }}>{error}</p>}
         </div>
