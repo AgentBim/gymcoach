@@ -162,7 +162,7 @@ it('keeps the answers after a failed shared workout submission and sends them ag
   vi.useFakeTimers()
   const tap = el => act(async () => el.click())
   await tap(button('Start workout →'))
-  await tap([...host.querySelectorAll('span')].find(el => el.textContent === 'Squat').parentElement.parentElement.nextElementSibling)
+  await tap(host.querySelector('[aria-label="Squat done"]'))
   await act(async () => vi.advanceTimersByTimeAsync(600))
   await tap(button('7'))
   const note = host.querySelector('textarea')
@@ -172,11 +172,11 @@ it('keeps the answers after a failed shared workout submission and sends them ag
   await tap(button('Sending...')) // a second tap while sending does nothing
   expect(submissions()).toHaveLength(1)
   await act(async () => submit({ error: new Error('Offline') }))
-  expect(host.querySelector('[role="alert"]').textContent).toContain('Couldn’t send feedback')
+  expect(host.querySelector('[role="alert"]').textContent).toContain('We couldn’t confirm that your feedback was sent')
   expect(note.value).toBe('Felt steady')
   expect(text()).not.toContain('Feedback sent!')
 
-  await tap(button('Send feedback to coach'))
+  await tap(button('Try again'))
   expect(host.querySelector('[role="alert"]')).toBeNull()
   await act(async () => submit({ data: null, error: null }))
   expect(submissions()).toHaveLength(2)
