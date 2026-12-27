@@ -6,11 +6,18 @@ body:has(dialog[open]) { overflow: hidden; }
 .ui-dialog-header h2 { font-family: var(--font-head); font-size: 22px; }
 .ui-dialog-header p { font-size: 13px; color: var(--mu2); margin-top: 4px; }
 .ui-dialog-footer { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
-/* The content scrolls between the top edge and the footer, which stays in view. */
-.ui-dialog-pinned { padding: 0; overflow: hidden; }
+/* The content scrolls between the top edge and the footer, which stays in view.
+   A set height keeps the footer still as the content changes, so a second click
+   can't land on something else. Phones anchor it to the bottom instead. */
+.ui-dialog-pinned { padding: 0; overflow: hidden; height: min(88dvh, 760px); }
 .ui-dialog-pinned[open] { gap: 0; }
-.ui-dialog-scroll { flex: 0 1 auto; min-height: 0; padding: 22px 22px 14px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; overscroll-behavior: contain; }
-.ui-dialog-pinned > .ui-dialog-footer { flex-shrink: 0; padding: 12px 22px 22px; border-top: 1px solid var(--br2); }
+.ui-dialog-scroll { flex: 1 1 auto; min-height: 0; padding: 22px 22px 14px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; overscroll-behavior: contain; }
+.ui-dialog-pinned > .ui-dialog-footer { flex-shrink: 0; padding: 12px 22px 22px; border-top: 1px solid var(--br2); user-select: none; -webkit-user-select: none; }
+/* A preview row: the whole row is the checkbox's tap target. */
+.pick-row { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 5px 8px; border-top: 1px solid var(--br); cursor: pointer; user-select: none; -webkit-user-select: none; }
+.pick-row input { width: 20px; height: 20px; flex-shrink: 0; accent-color: var(--ac); }
+.pick-row[data-selected] { background: rgba(199,228,92,.12); box-shadow: inset 4px 0 0 var(--ac); }
+
 .ui-dialog :focus-visible, .ui-toast :focus-visible, .sign-out:focus-visible, .account-button:focus-visible, .week-strip button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
 /* Bleeds to the page edges on phones; the padding leaves room for focus outlines. */
 .week-strip { display: flex; gap: 8px; margin: -5px -16px; padding: 5px 16px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
@@ -19,7 +26,8 @@ body:has(dialog[open]) { overflow: hidden; }
 @media (max-width: 768px) {
   .ui-dialog { width: 100%; max-height: min(92dvh, calc(100dvh - var(--sat) - 8px)); margin: auto 0 0; border-radius: 20px 20px 0 0; padding: 16px 16px calc(env(safe-area-inset-bottom) + 20px); }
   .ui-dialog-header h2 { font-family: var(--font-sans); font-size: 17px; }
-  .ui-dialog-pinned { padding: 0; }
+  .ui-dialog-pinned { padding: 0; height: auto; }
+
   .ui-dialog-scroll { padding: 16px 16px 14px; }
   .ui-dialog-pinned > .ui-dialog-footer { padding: 12px 16px calc(env(safe-area-inset-bottom) + 16px); }
 }
