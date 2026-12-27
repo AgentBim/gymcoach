@@ -51,6 +51,6 @@ export function prehabShortfall(found, pool) {
   if (found >= PREHAB_COUNT) return ''
   if (!splitPool(pool).prehab.length) return 'Your library has no prehab exercises, so none will be added.'
   return found
-    ? 'Only ' + found + ' prehab exercise for these body parts is not already in the workout.'
+    ? 'Only ' + found + ' more prehab exercise matches these body parts, so just that one is added.'
     : 'No prehab exercises for these body parts are left to add.'
 }

@@ -29,7 +29,7 @@ export default function RandomizeDialog({ pool, mainCount, prehabIds, filledPreh
       footer={<>
         <Button onClick={onClose} style={{ flex: '1 0 100px', minHeight: 44 }}>Cancel</Button>
         <Button variant="primary" disabled={!picks.length} onClick={() => onConfirm(picks, includePrehab ? prehabPicks : [])} style={{ flex: '2 0 150px', minHeight: 44 }}>
-          {mainCount ? 'Replace ' + exercises(mainCount) : 'Add ' + exercises(picks.length)}
+          {!picks.length ? 'Randomize' : mainCount ? 'Replace ' + exercises(mainCount) : 'Add ' + exercises(picks.length)}
         </Button>
       </>}>
       <div style={{ display: 'grid', gap: 12, fontSize: 14, lineHeight: 1.45 }}>
@@ -43,7 +43,7 @@ export default function RandomizeDialog({ pool, mainCount, prehabIds, filledPreh
               ? adding + ' in place of the ' + swapped + ' from your last Randomize.' + (kept ? ' Your other ' + kept + (kept === 1 ? ' stays.' : ' stay.') : '')
               : kept ? adding + '. Your ' + kept + ' already there ' + (kept === 1 ? 'stays.' : 'stay.') : adding + ', before the main workout.')}
           </IncludePrehab>
-          {!includePrehab && prehabIds.size > 0 && <p style={{ color: 'var(--mu2)' }}>Your {prehabIds.size} prehab {prehabIds.size === 1 ? 'exercise stays' : 'exercises stay'}.</p>}
+          {shortfall && prehabIds.size > 0 && <p style={{ color: 'var(--mu2)' }}>Your {prehabIds.size} prehab {prehabIds.size === 1 ? 'exercise stays' : 'exercises stay'}.</p>}
         </>}
       </div>
     </Dialog>
