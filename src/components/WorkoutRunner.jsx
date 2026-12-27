@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import ExerciseMedia from './ExerciseMedia'
 import { MUSCLE_COLORS, EMOJI_MAP } from '../lib/theme'
+import { NOTE_MAX } from '../lib/sharedFeedback'
 
 const EMOJIS = [
   { key: 'easy',      icon: EMOJI_MAP.easy.icon,     label: EMOJI_MAP.easy.label },
@@ -118,57 +119,41 @@ function RestTimer({ seconds, onDone }) {
   )
 }
 
-function FeedbackForm({ exercises, onSubmit }) {
-  const [emoji, setEmoji] = useState(null)
-  const [rpe, setRpe] = useState(null)
-  const [notes, setNotes] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [done, setDone] = useState(false)
-  const [error, setError] = useState('')
+// problem: { text, final } when a send didn't work; final means trying again can't help.
+function FeedbackForm({ answers, onChange, onSend, sending, sent, problem, kept }) {
+  const { emoji, rpe, notes } = answers
+  const heading = useRef(null)
+  const message = useRef(null)
+  const change = patch => { if (!sending) onChange({ ...answers, ...patch }) }
+  useEffect(() => { heading.current?.focus() }, [sent])
+  // Send goes away with a final problem, so move on from it.
+  useEffect(() => { if (problem?.final) message.current?.focus() }, [problem])
 
-  async function submit() {
-    setSaving(true)
-    setError('')
-    try {
-      await onSubmit({
-        emoji_rating: emoji,
-        rpe,
-        notes: notes.trim() || null,
-        exercises_completed: exercises.length,
-        exercises_total: exercises.length,
-      })
-      setDone(true)
-    } catch {
-      setError('Couldn’t send feedback. Your answers are still here, so please try again. If it keeps failing, ask your coach for a new link.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  if (done) return (
+  if (sent) return (
     <div style={{ textAlign: 'center', padding: '30px 20px' }}>
       <div style={{ fontSize: 40, marginBottom: 12 }}>✅</div>
-      <div style={{ fontSize: 16, fontWeight: 500, color: 'var(--tx)', marginBottom: 6 }}>Feedback sent!</div>
+      <h2 ref={heading} tabIndex={-1} style={{ fontSize: 16, fontWeight: 500, color: 'var(--tx)', marginBottom: 6, outline: 'none' }}>Feedback sent!</h2>
       <div style={{ fontSize: 13, color: 'var(--mu)' }}>Your coach will see this.</div>
     </div>
   )
 
+  const empty = !emoji && !rpe
   return (
     <div style={{ padding: '20px 0 0' }}>
       <div style={{ textAlign: 'center', marginBottom: 20 }}>
         <div style={{ fontSize: 36, marginBottom: 8 }}>🎉</div>
-        <div style={{ fontSize: 18, fontWeight: 500, color: 'var(--tx)', marginBottom: 4 }}>Workout complete!</div>
+        <h2 ref={heading} tabIndex={-1} style={{ fontSize: 18, fontWeight: 500, color: 'var(--tx)', marginBottom: 4, outline: 'none' }}>Workout complete!</h2>
         <div style={{ fontSize: 13, color: 'var(--mu)' }}>Let your coach know how it went</div>
       </div>
 
       <div style={{ background: 'var(--s2)', border: '1px solid var(--br)', borderRadius: 12, padding: 16, marginBottom: 12 }}>
         <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--mu)', textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 12 }}>How did it feel?</div>
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+        <div role="group" aria-label="How did it feel?" style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
           {EMOJIS.map(e => (
-            <div key={e.key} onClick={() => setEmoji(e.key)} style={{ textAlign: 'center', cursor: 'pointer', opacity: emoji && emoji !== e.key ? 0.35 : 1, transition: 'opacity .15s' }}>
+            <button key={e.key} type="button" aria-pressed={emoji === e.key} onClick={() => change({ emoji: e.key })} style={{ minWidth: 52, minHeight: 44, padding: 0, background: 'none', border: 'none', textAlign: 'center', cursor: 'pointer', opacity: emoji && emoji !== e.key ? 0.35 : 1, transition: 'opacity .15s' }}>
               <div style={{ fontSize: 28, marginBottom: 4, filter: emoji === e.key ? 'none' : 'grayscale(0.3)' }}>{e.icon}</div>
               <div style={{ fontSize: 10, color: emoji === e.key ? 'var(--ac)' : 'var(--mu)', fontWeight: emoji === e.key ? 600 : 400 }}>{e.label}</div>
-            </div>
+            </button>
           ))}
         </div>
       </div>
@@ -178,7 +163,7 @@ function FeedbackForm({ exercises, onSubmit }) {
         <div style={{ fontSize: 11, color: 'var(--mu)', marginBottom: 12 }}>1 = very easy · 10 = maximum effort</div>
         <div role="group" aria-label="Effort level, 1 to 10" style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(44px, 1fr))', gap: 6 }}>
           {[1,2,3,4,5,6,7,8,9,10].map(n => (
-            <button key={n} type="button" aria-pressed={rpe === n} onClick={() => setRpe(n)} style={{
+            <button key={n} type="button" aria-pressed={rpe === n} onClick={() => change({ rpe: n })} style={{
               minHeight: 44, borderRadius: 8, border: 'none', cursor: 'pointer', fontSize: 13, fontWeight: 500,
               background: rpe === n ? 'var(--ac)' : 'var(--br)',
               color: rpe === n ? 'var(--ac-ink)' : 'var(--mu)',
@@ -191,31 +176,31 @@ function FeedbackForm({ exercises, onSubmit }) {
       <div style={{ background: 'var(--s2)', border: '1px solid var(--br)', borderRadius: 12, padding: 16, marginBottom: 16 }}>
         <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--mu)', textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 8 }}>Note for coach (optional)</div>
         <textarea
-          value={notes}
-          onChange={e => setNotes(e.target.value)}
+          aria-label="Note for coach"
+          value={notes} maxLength={NOTE_MAX} readOnly={sending}
+          onChange={e => change({ notes: e.target.value })}
           placeholder="Struggled with L-sit, wrists felt sore..."
           style={{ width: '100%', background: 'var(--br)', border: '1px solid rgba(255,255,255,.07)', borderRadius: 8, color: 'var(--tx)', padding: '10px 12px', fontSize: 13, outline: 'none', resize: 'none', height: 72, fontFamily: 'var(--font-sans)', lineHeight: 1.5, boxSizing: 'border-box' }}
         />
       </div>
 
-      {error && <p role="alert" style={{ color: '#E2695A', fontSize: 13, lineHeight: 1.5, marginBottom: 12 }}>{error}</p>}
-      <button onClick={submit} disabled={saving || (!emoji && !rpe)}
-        style={{ width: '100%', padding: 14, background: emoji || rpe ? 'var(--ac)' : 'var(--br)', color: emoji || rpe ? 'var(--ac-ink)' : 'var(--mu)', border: 'none', borderRadius: 12, fontSize: 14, fontWeight: 700, cursor: emoji || rpe ? 'pointer' : 'default', opacity: saving ? 0.7 : 1 }}>
-        {saving ? 'Sending...' : 'Send feedback to coach'}
-      </button>
+      {!kept && <p style={{ fontSize: 13, color: 'var(--mu2)', lineHeight: 1.5, marginBottom: 12 }}>This browser can’t save your answers. Keep this page open until you send them.</p>}
+      {problem && <p ref={message} role="alert" tabIndex={-1} style={{ color: '#E2695A', fontSize: 13, lineHeight: 1.5, marginBottom: 12, outline: 'none' }}>{problem.text}</p>}
+      {!problem?.final && <button type="button" onClick={() => { if (!sending && !empty) onSend() }} disabled={empty} aria-disabled={sending || undefined}
+        style={{ width: '100%', minHeight: 48, padding: 14, background: empty ? 'var(--br)' : 'var(--ac)', color: empty ? 'var(--mu)' : 'var(--ac-ink)', border: 'none', borderRadius: 12, fontSize: 14, fontWeight: 700, cursor: empty || sending ? 'default' : 'pointer', opacity: sending ? 0.7 : 1 }}>
+        {sending ? 'Sending...' : problem ? 'Try again' : 'Send feedback to coach'}
+      </button>}
     </div>
   )
 }
 
 /**
- * The exercise checklist + prehab block + timers + feedback form, shared by
- * the anonymous /share/:token flow (AthleteView) and the authenticated
- * athlete portal's Today tab. `onSubmitFeedback` receives
- * { emoji_rating, rpe, notes, exercises_completed, exercises_total } and is
- * responsible for actually persisting it (with whatever workout_id /
- * athlete_id / completed_date the caller has available).
+ * The exercise checklist, prehab block, timers and feedback form for the
+ * anonymous /share/:token flow (AthleteView), which owns the answers and
+ * sending: `feedback` is FeedbackForm's props. Remount it (key) to start a
+ * changed workout again.
  */
-export function WorkoutRunner({ workout, exercises, prehabExercises = [], onSubmitFeedback, onFeedbackSubmitted }) {
+export function WorkoutRunner({ workout, exercises, prehabExercises = [], feedback }) {
   const [checked, setChecked] = useState({})
   const [prehabChecked, setPrehabChecked] = useState({})
   const [activeTimer, setActiveTimer] = useState(null)
@@ -291,13 +276,14 @@ export function WorkoutRunner({ workout, exercises, prehabExercises = [], onSubm
                     display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0',
                     cursor: 'pointer', opacity: isDone ? 0.55 : 1, transition: 'opacity .2s',
                   }}>
-                    <div style={{
-                      width: 22, height: 22, borderRadius: 6, flexShrink: 0,
+                    {/* The whole row takes the tap; the button makes it work from a keyboard too. */}
+                    <button type="button" aria-pressed={!!isDone} aria-label={`${ex?.name} done`} style={{ width: 44, height: 44, margin: -11, padding: 11, background: 'none', border: 'none', flexShrink: 0 }}><span style={{
+                      width: 22, height: 22, borderRadius: 6,
                       background: isDone ? 'rgba(50,200,140,.3)' : 'rgba(50,200,140,.1)',
                       border: `1.5px solid ${isDone ? 'rgba(50,200,140,.6)' : 'rgba(50,200,140,.3)'}`,
                       display: 'flex', alignItems: 'center', justifyContent: 'center',
                       fontSize: 12, color: '#4FB88A',
-                    }}>{isDone ? '✓' : ''}</div>
+                    }}>{isDone ? '✓' : ''}</span></button>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--tx)', textDecoration: isDone ? 'line-through' : 'none' }}>{ex?.name}</div>
                       <div style={{ fontSize: 11, color: 'rgba(93,217,154,.8)', marginTop: 1 }}>{[sets, reps].filter(Boolean).join(' ')}</div>
@@ -393,15 +379,15 @@ export function WorkoutRunner({ workout, exercises, prehabExercises = [], onSubm
                   {mainLocked ? (
                     <div style={{ width: 22, height: 22, borderRadius: 6, background: 'var(--br)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontSize: 11, color: 'var(--mu)' }}>🔒</div>
                   ) : (
-                    <div onClick={() => toggleCheck(we.id)} style={{
-                      width: 26, height: 26, borderRadius: 8, flexShrink: 0, cursor: 'pointer',
+                    <button type="button" aria-pressed={!!isDone} aria-label={`${ex?.name} done`} onClick={() => toggleCheck(we.id)} style={{ width: 44, height: 44, margin: -9, padding: 9, background: 'none', border: 'none', flexShrink: 0 }}><span style={{
+                      width: 26, height: 26, borderRadius: 8,
                       background: isDone ? 'var(--ac)' : 'transparent',
                       border: `2px solid ${isDone ? 'var(--ac)' : 'var(--br2)'}`,
                       display: 'flex', alignItems: 'center', justifyContent: 'center',
                       fontSize: 14, color: 'var(--ac-ink)', transition: 'all .15s',
                     }}>
                       {isDone ? '✓' : ''}
-                    </div>
+                    </span></button>
                   )}
                 </div>
               </div>
@@ -411,13 +397,7 @@ export function WorkoutRunner({ workout, exercises, prehabExercises = [], onSubm
       )}
 
       {showFeedback && (
-        <FeedbackForm
-          exercises={exercises}
-          onSubmit={async (payload) => {
-            await onSubmitFeedback(payload)
-            onFeedbackSubmitted && onFeedbackSubmitted()
-          }}
-        />
+        <FeedbackForm {...feedback} />
       )}
     </>
   )
