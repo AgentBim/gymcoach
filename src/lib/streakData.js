@@ -93,11 +93,12 @@ export function computeStreaks(athleteRows, programsById, programDaysMap, comple
 }
 
 /** Convenience wrapper for a single athlete (portal / profile views). */
-export async function computeSingleAthleteStreak(athleteId) {
+export async function computeSingleAthleteStreak(athleteId, signal) {
   const { data: athlete, error } = await supabase
     .from('athletes')
     .select('id, active_program_id, program_started_on, current_streak, streak_last_computed_date, programs:active_program_id(id, duration_weeks)')
     .eq('id', athleteId)
+    .abortSignal(signal)
     .single()
 
   if (error) throw new Error('Could not load the athlete streak.', { cause: error })
@@ -112,6 +113,6 @@ export async function computeSingleAthleteStreak(athleteId) {
     current_streak: athlete.current_streak,
     streak_last_computed_date: athlete.streak_last_computed_date,
   }
-  const results = await batchComputeStreaks([row], programsById)
+  const results = await batchComputeStreaks([row], programsById, signal)
   return results.get(athleteId)
 }

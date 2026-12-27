@@ -40,7 +40,7 @@ declare
   v_coach uuid := auth.uid();
 begin
   perform 1 from public.workouts where id = p_workout_id and coach_id = v_coach
-    and archived_at is null for update;
+    and not program_generated and archived_at is null for update;
   if not found then raise exception 'Workout is unavailable'; end if;
 
   if p_expected is not null and p_expected is distinct from array(

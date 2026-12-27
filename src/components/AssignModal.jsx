@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
+import { assignmentIsActive } from '../lib/workoutAssignmentStatus'
 import { Avatar, Button, CheckRow, Dialog, EmptyState } from './ui'
 
 // Assign a workout to athletes (mockup "Assign workout"): toggle who has it,
@@ -9,7 +10,8 @@ import { Avatar, Button, CheckRow, Dialog, EmptyState } from './ui'
 export default function AssignModal({ workout, mode = 'assign', onClose, onSaved }) {
   const { user } = useAuth()
   const [athletes, setAthletes] = useState([])
-  const [existing, setExisting] = useState(new Map()) // athleteId -> { id, token }
+  const [existing, setExisting] = useState(new Map())
+  const [expected, setExpected] = useState([])
   const [draft, setDraft] = useState(new Set())
   const [loading, setLoading] = useState(true)
   const [ready, setReady] = useState(false)
@@ -19,16 +21,22 @@ export default function AssignModal({ workout, mode = 'assign', onClose, onSaved
 
   useEffect(() => {
     let active = true
+    setLoading(true)
+    setReady(false)
+    setError('')
     Promise.all([
       supabase.from('athletes').select('id, full_name, group_name').eq('coach_id', user.id).order('full_name'),
-      supabase.from('workout_assignments').select('id, athlete_id, assignment_token').eq('workout_id', workout.id).is('revoked_at', null).gt('expires_at', new Date().toISOString()),
+      supabase.from('workout_assignments').select('athlete_id, assignment_token, expires_at, revoked_at').eq('workout_id', workout.id).is('revoked_at', null),
     ]).then(([athletesResult, assignmentsResult]) => {
       if (athletesResult.error || assignmentsResult.error) throw new Error('Could not load workout assignments. Reopen this dialog to retry.')
       if (!active) return
-      const map = new Map(assignmentsResult.data.map(a => [a.athlete_id, { id: a.id, token: a.assignment_token }]))
+      const map = new Map(assignmentsResult.data.map(a => [a.athlete_id, a]))
+      const now = Date.now()
+      const activeIds = assignmentsResult.data.filter(a => assignmentIsActive(a, now)).map(a => a.athlete_id).sort()
       setAthletes(athletesResult.data)
       setExisting(map)
-      setDraft(new Set(map.keys()))
+      setExpected(activeIds)
+      setDraft(new Set(activeIds))
       setReady(true)
     }).catch(failure => { if (active) setError(failure.message) })
       .finally(() => { if (active) setLoading(false) })
@@ -39,10 +47,11 @@ export default function AssignModal({ workout, mode = 'assign', onClose, onSaved
     if (!ready || saving) return
     setSaving(true)
     setError('')
-    const added = [...draft].filter(id => !existing.has(id))
-    const removed = [...existing.keys()].filter(id => !draft.has(id))
+    const initial = new Set(expected)
+    const added = [...draft].filter(id => !initial.has(id))
+    const removed = expected.filter(id => !draft.has(id))
     const { error: failure } = await supabase.rpc('assign_workout_roster', {
-      p_workout_id: workout.id, p_add: added, p_remove: removed, p_expected: [...existing.keys()].sort(),
+      p_workout_id: workout.id, p_add: added, p_remove: removed, p_expected: expected,
     })
     setSaving(false)
     if (failure) { setError(failure.message); return }
@@ -51,9 +60,9 @@ export default function AssignModal({ workout, mode = 'assign', onClose, onSaved
   }
 
   function copy(athleteId) {
-    const t = existing.get(athleteId)?.token
-    if (!t) return
-    navigator.clipboard.writeText(`${window.location.origin}/share/${t}`)
+    const assignment = existing.get(athleteId)
+    if (!assignmentIsActive(assignment) || !assignment.assignment_token) return
+    navigator.clipboard.writeText(`${window.location.origin}/share/${assignment.assignment_token}`)
     setCopied(athleteId)
     setTimeout(() => setCopied(null), 2000)
   }
@@ -63,7 +72,7 @@ export default function AssignModal({ workout, mode = 'assign', onClose, onSaved
     return (
       <Dialog title="Athlete links" subtitle={`${workout.name}. Each athlete has their own link.`} onClose={onClose}
         footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
-        {loading && <p role="status">Loading assignments?</p>}
+        {loading && <p role="status">Loading assignments...</p>}
         {error && <p role="alert">{error}</p>}
         {ready && list.length === 0 && <EmptyState>Not assigned to anyone yet.</EmptyState>}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -71,7 +80,9 @@ export default function AssignModal({ workout, mode = 'assign', onClose, onSaved
             <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 12px', border: '1px solid var(--br2)', borderRadius: 12 }}>
               <Avatar name={a.full_name} size={28} />
               <span style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>{a.full_name}</span>
-              <Button size="sm" icon={copied === a.id ? 'check' : 'link'} onClick={() => copy(a.id)}>{copied === a.id ? 'Copied' : 'Copy link'}</Button>
+              {assignmentIsActive(existing.get(a.id))
+                ? <Button size="sm" icon={copied === a.id ? 'check' : 'link'} onClick={() => copy(a.id)}>{copied === a.id ? 'Copied' : 'Copy link'}</Button>
+                : <span style={{ fontSize: 12, color: 'var(--mu2)' }}>Expired. Reassign for a new link.</span>}
             </div>
           ))}
         </div>
@@ -83,12 +94,13 @@ export default function AssignModal({ workout, mode = 'assign', onClose, onSaved
     <Dialog title={`Assign ${workout.name}`} subtitle="Pick who gets it. They see it in their portal today." onClose={onClose} busy={saving}
       footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save} disabled={saving || !ready}>{saving ? 'Saving…' : 'Save'}</Button></>}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {loading && <p role="status">Loading assignments?</p>}
+        {loading && <p role="status">Loading assignments...</p>}
         {ready && athletes.length === 0 && <EmptyState>No athletes yet. Add one from the Athletes page.</EmptyState>}
         {athletes.map(a => (
           <CheckRow key={a.id} checked={draft.has(a.id)} onChange={() => setDraft(d => { const n = new Set(d); n.has(a.id) ? n.delete(a.id) : n.add(a.id); return n })}>
             <Avatar name={a.full_name} size={28} />
             <span style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>{a.full_name}</span>
+            {existing.has(a.id) && !assignmentIsActive(existing.get(a.id)) && <span style={{ fontSize: 12, color: 'var(--mu2)' }}>Expired</span>}
             {a.group_name && <span style={{ fontSize: 12, color: 'var(--mu)' }}>{a.group_name}</span>}
           </CheckRow>
         ))}

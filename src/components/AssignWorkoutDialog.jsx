@@ -29,7 +29,7 @@ export default function AssignWorkoutDialog({ athletes, coachId, onClose, onDone
   }
 
   return (
-    <Dialog title="Assign a workout" subtitle={`To ${athletes.map(a => a.full_name).join(', ')}. They see it in their portal today.`} onClose={onClose} busy={saving}
+    <Dialog title="Assign a workout" subtitle={`To ${athletes.map(a => a.full_name).join(', ')}. Expired assignments get a new link.`} onClose={onClose} busy={saving}
       footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={confirm} disabled={!pick || saving}>{saving ? 'Assigning…' : 'Assign'}</Button></>}>
       <div role="radiogroup" aria-label="Workout" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {workouts && workouts.length === 0 && <EmptyState>No workouts yet. Build one under Plan.</EmptyState>}
