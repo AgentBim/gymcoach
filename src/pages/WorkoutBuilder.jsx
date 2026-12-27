@@ -32,6 +32,8 @@ function toItem(ex) {
   return { exercise: ex, sets: ex.default_sets, reps: ex.default_reps || '', duration_seconds: ex.default_duration_seconds || '', rest_seconds: ex.default_rest_seconds }
 }
 
+const toPrehabItem = ex => ({ ...toItem(ex), sets: ex.default_sets || 2, rest_seconds: ex.default_rest_seconds || 20 })
+
 function GroupChip({ g }) {
   const c = MUSCLE_COLORS[g] || { bg: 'var(--s2)', color: 'var(--mu2)' }
   return <span style={{ padding: '2px 9px', borderRadius: 20, fontSize: 11.5, fontWeight: 600, background: c.bg, color: c.color, whiteSpace: 'nowrap' }}>{g}</span>
@@ -95,6 +97,9 @@ export default function WorkoutBuilder() {
   const [saveSpot, setSaveSpot] = useState('bar')
   const [showGenerator, setShowGenerator] = useState(false)
   const [showRandomize, setShowRandomize] = useState(false)
+  // The prehab rows the last Randomize added, so the next one can swap them
+  // instead of piling up more. Saving makes them the coach's own.
+  const randomPrehab = useRef([])
   const nameInput = useRef(null)
   const mainHeading = useRef(null)
   const saveBar = useRef(null)
@@ -188,7 +193,7 @@ export default function WorkoutBuilder() {
 
   function addFromLibrary(e) {
     if (tab === 'strength') { if (!inMain.has(e.id)) touch(() => setSelected(s => [...s, toItem(e)])) }
-    else if (!inPrehab.has(e.id)) touch(() => setPrehab(s => [...s, { ...toItem(e), sets: e.default_sets || 2, rest_seconds: e.default_rest_seconds || 20 }]))
+    else if (!inPrehab.has(e.id)) touch(() => setPrehab(s => [...s, toPrehabItem(e)]))
   }
   const patch = (idx, p, list = 'main') => touch(() => (list === 'main' ? setSelected : setPrehab)(s => s.map((it, i) => (i === idx ? { ...it, ...p } : it))))
   const move = (idx, dir) => touch(() => setSelected(s => {
@@ -203,22 +208,33 @@ export default function WorkoutBuilder() {
     patch(idx, { [key]: clamp((Number(it[key]) || 0) + dir * step, 1, 120) })
   }
 
-  function randomize(picks) {
+  function randomize(picks, prehabPicks) {
     setShowRandomize(false)
     if (!picks.length) return
     fillUndo.begin({ selected, prehab }, { random: true })
-    change(() => { setSelected(picks.map(toItem)); setExpanded(null) })
-    fillUndo.offerUndo(selected.length
+    change(() => {
+      setSelected(picks.map(toItem)); setExpanded(null)
+      if (!prehabPicks.length) return
+      const kept = prehab.filter(it => !randomPrehab.current.includes(it))
+      randomPrehab.current = prehabPicks.map(toPrehabItem)
+      setPrehab([...kept, ...randomPrehab.current])
+    })
+    const added = prehabPicks.length ? ` Added ${prehabPicks.length} prehab.` : ''
+    fillUndo.offerUndo((selected.length
       ? `Replaced ${countOf(selected.length)} with ${picks.length} random ${picks.length === 1 ? 'one' : 'ones'}.`
-      : `Added ${picks.length} random ${picks.length === 1 ? 'exercise' : 'exercises'}.`)
+      : `Added ${picks.length} random ${picks.length === 1 ? 'exercise' : 'exercises'}.`) + added)
   }
-  function addGenerated(picks) {
+  function addGenerated(picks, prehabPicks) {
     const added = picks.filter(ex => !inWorkout.has(ex.id))
     setShowGenerator(false)
-    if (!added.length) return
+    const addedPrehab = prehabPicks.filter(ex => !inWorkout.has(ex.id))
+    if (!added.length && !addedPrehab.length) return
     fillUndo.begin({ selected, prehab })
-    change(() => setSelected(items => [...items, ...added.filter(ex => !items.some(it => it.exercise.id === ex.id)).map(toItem)]))
-    fillUndo.offerUndo('Added ' + countOf(added.length) + '. Save the workout to keep your changes.')
+    change(() => {
+      setSelected(items => [...items, ...added.map(toItem)])
+      setPrehab(items => [...items, ...addedPrehab.map(toPrehabItem)])
+    })
+    fillUndo.offerUndo('Added ' + [added.length && countOf(added.length), addedPrehab.length && addedPrehab.length + ' prehab'].filter(Boolean).join(' and ') + '. Save the workout to keep your changes.')
   }
 
   async function save(spot) {
@@ -244,7 +260,7 @@ export default function WorkoutBuilder() {
       const unchanged = savingRevision === revision.current
       setSaved(unchanged); setDirty(!unchanged)
       // What was saved is the new starting point; Undo can't reverse a save.
-      fillUndo.forget()
+      fillUndo.forget(); randomPrehab.current = []
       say(unchanged ? `Saved ${name.trim()} · ${selected.length} exercises` : 'Saved earlier changes. Save again to keep your latest edits.')
       if (!workoutId) {
         promotedId.current = data
@@ -390,7 +406,7 @@ export default function WorkoutBuilder() {
           <Label style={{ marginBottom: 8 }}>Suggested for {groups.join(' and ') || 'this workout'}</Label>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {suggest.map(e => (
-              <button key={e.id} type="button" onClick={() => touch(() => setPrehab(s => [...s, { ...toItem(e), sets: e.default_sets || 2, rest_seconds: e.default_rest_seconds || 20 }]))}
+              <button key={e.id} type="button" onClick={() => touch(() => setPrehab(s => [...s, toPrehabItem(e)]))}
                 style={{ minHeight: isMobile ? 44 : 32, padding: '0 12px', border: '1px solid var(--br2)', borderRadius: 16, background: 'transparent', color: 'var(--tx)', fontSize: 12.5, cursor: 'pointer' }}>+ {e.name}</button>
             ))}
           </div>
@@ -472,7 +488,8 @@ export default function WorkoutBuilder() {
       )}
 
       {showGenerator && <GenerateWorkoutDialog pool={allExercises} existingIds={inWorkout} onClose={() => setShowGenerator(false)} onAdd={addGenerated} />}
-      {showRandomize && <RandomizeDialog pool={allExercises} mainCount={selected.length} prehabCount={prehab.length} onClose={() => setShowRandomize(false)} onConfirm={randomize} />}
+      {showRandomize && <RandomizeDialog pool={allExercises} mainCount={selected.length} prehabIds={inPrehab}
+        filledPrehab={new Set(prehab.filter(it => randomPrehab.current.includes(it)).map(it => it.exercise.id))} onClose={() => setShowRandomize(false)} onConfirm={randomize} />}
       {fillUndo.dialog}
       {toast}
     </Layout>

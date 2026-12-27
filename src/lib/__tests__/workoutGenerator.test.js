@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { previewWorkoutExercises, randomPick } from '../workoutGenerator'
+import { pickPrehab, prehabShortfall, previewWorkoutExercises, randomPick } from '../workoutGenerator'
 
 const row = (id, muscle_group, category = 'strength') => ({ id, muscle_group, category })
 const pool = [
@@ -36,5 +36,22 @@ describe('randomPick', () => {
     expect(randomPick([1, 2, 3, 4, 5].map(n => row('a' + n, 'Arms')))).toHaveLength(5)
     expect(randomPick(pool).map(x => x.id).sort()).toEqual(['bridge', 'plank', 'row', 'squat', 'step'])
     expect(randomPick([row('warm-up', 'Legs', 'prehab')])).toEqual([])
+  })
+})
+
+describe('pickPrehab', () => {
+  const warm = [row('l1', 'Legs', 'prehab'), row('l1', 'Legs', 'prehab'), row('l2', 'Legs', 'prehab'), row('l3', 'Legs', 'prehab'), row('c1', 'Core', 'prehab'), row('m', 'Legs', 'mobility'), row('s', 'Legs')]
+  const ids = options => pickPrehab({ pool: warm, ...options }).map(x => x.id).sort()
+  it('takes two unique prehab exercises from the chosen parts, one from each before repeating', () => {
+    for (let i = 0; i < 20; i++) expect(pickPrehab({ pool: warm, bodyParts: ['Legs', 'Core'] }).map(x => x.muscle_group).sort()).toEqual(['Core', 'Legs'])
+    expect(ids({ bodyParts: ['Legs'], existingIds: new Set(['l1']) })).toEqual(['l2', 'l3'])
+    expect(ids({ bodyParts: ['Core'] })).toEqual(['c1'])
+    expect(ids({ bodyParts: ['Back'] })).toEqual([])
+  })
+  it('explains a shortfall', () => {
+    expect(prehabShortfall(2, warm)).toBe('')
+    expect(prehabShortfall(1, warm)).toContain('Only 1')
+    expect(prehabShortfall(0, warm)).toContain('left to add')
+    expect(prehabShortfall(0, [])).toContain('library has no prehab')
   })
 })
