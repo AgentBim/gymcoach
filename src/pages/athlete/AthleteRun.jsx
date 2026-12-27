@@ -4,9 +4,11 @@ import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
 import { useRunDraft } from '../../hooks/useRunDraft'
 import { useDeadlineTimer } from '../../hooks/useDeadlineTimer'
+import { useCoachUpdate } from '../../hooks/useCoachUpdate'
+import { CoachMark, CoachUpdateNotice } from '../../components/CoachUpdateNotice'
 import ExerciseMedia from '../../components/ExerciseMedia'
 import { DraftStatus, useWorkoutDate, WorkoutLoadState } from '../../components/WorkoutSessionStatus'
-import { cancelRunTimersForSet, createRunTimer, extendRunTimer, runItems, runPrescriptionSignature, runTotals } from '../../lib/runState'
+import { cancelRunTimersForSet, createRunTimer, extendRunTimer, runItems, runTotals } from '../../lib/runState'
 import { Button, Dialog, Icon, Label } from '../../components/ui'
 import './workout-session.css'
 
@@ -25,7 +27,7 @@ function WorkoutRunner({ workoutId, date, p }) {
   const { workout, exercises, prehabExercises, ready } = preview
   const items = useMemo(() => runItems(exercises, prehabExercises), [exercises, prehabExercises])
   const draft = useRunDraft(p.athlete.id, date, workoutId)
-  const { state, setState } = draft
+  const { setState } = draft
   const [focus, setFocus] = useState(null)
   const [resetting, setResetting] = useState(false)
   const [announcement, setAnnouncement] = useState('')
@@ -34,25 +36,25 @@ function WorkoutRunner({ workoutId, date, p }) {
   const finishButton = useRef(null)
   const restControls = useRef(null)
   const restHadFocus = useRef(false)
+  const { view: state, changed, edit } = useCoachUpdate(preview, draft, items, {
+    start: !p.feedbackByDate.has(date), onMoved: keys => setFocus(key => keys[key] || null),
+  })
   const rest = useDeadlineTimer(state.rest)
   const hold = useDeadlineTimer(state.hold)
-  const signature = runPrescriptionSignature(items)
-  const prescriptionChanged = !!state.prescriptionSignature && state.prescriptionSignature !== signature
   const count = it => Math.min(state.done[it.key] || 0, it.sets)
   const current = items.find(it => count(it) < it.sets)
-  const openKey = focus || current?.key
+  const openKey = items.some(it => it.key === focus) ? focus : current?.key
   const t = runTotals(items, state.done)
   const allDone = t.totalSets > 0 && t.doneSets === t.totalSets
-  const blocked = !ready || !!p.error || prescriptionChanged || !!state.pendingSubmission
+  const blocked = !ready || !!p.error || changed || !!state.pendingSubmission
+  // Not while a submission is unconfirmed: it may have been delivered as it was.
+  const markOf = it => !changed && count(it) < it.sets ? state.coachUpdate?.marks[it.key] : null
 
-  useEffect(() => {
-    if (ready && items.length && !state.prescriptionSignature) setState(s => ({ ...s, prescriptionSignature: signature }))
-  }, [ready, items.length, state.prescriptionSignature, signature, setState])
   useEffect(() => {
     if (!focusTarget.current) return
     const target = focusTarget.current === 'finish' ? finishButton.current : headings.current[focusTarget.current]
     if (target) { target.focus(); focusTarget.current = null }
-  }, [openKey, state.done])
+  }, [openKey, state.done, state.coachUpdate])
   useEffect(() => {
     if (state.rest && !rest.active) {
       if (restHadFocus.current) { (headings.current[openKey] || finishButton.current)?.focus(); restHadFocus.current = false }
@@ -74,17 +76,17 @@ function WorkoutRunner({ workoutId, date, p }) {
     if (blocked) return
     const c = count(it)
     if (n === c && c > 0) {
-      setState(s => s.pendingSubmission || (s.done[it.key] || 0) !== c ? s : ({ ...cancelRunTimersForSet(s, it.key, c), hold: s.hold?.rowKey === it.key ? null : s.hold, done: { ...s.done, [it.key]: c - 1 } }))
+      edit(s => (s.done[it.key] || 0) !== c ? s : ({ ...cancelRunTimersForSet(s, it.key, c), hold: s.hold?.rowKey === it.key ? null : s.hold, done: { ...s.done, [it.key]: c - 1 } }))
       setAnnouncement(`${it.name}, set ${c} undone.`)
       return
     }
     if (n !== c + 1) return
     const done = { ...state.done, [it.key]: n }
     let applied = false
-    setState(s => {
-      if (s.pendingSubmission || (s.done[it.key] || 0) !== c) return s
+    edit(s => {
+      if ((s.done[it.key] || 0) !== c) return s
       applied = true
-      return { ...s, done: { ...s.done, [it.key]: n }, hold: null, rest: n < it.sets ? createRunTimer(it.rest, { rowKey: it.key, set: n }) : null, prescriptionSignature: signature }
+      return { ...s, done: { ...s.done, [it.key]: n }, hold: null, rest: n < it.sets ? createRunTimer(it.rest, { rowKey: it.key, set: n }) : null }
     })
     if (!applied) return
     if (n < it.sets) setFocus(it.key)
@@ -98,7 +100,6 @@ function WorkoutRunner({ workoutId, date, p }) {
 
   function startOver() {
     if (draft.startOver().blocked) { setResetting(false); setAnnouncement('A submission is awaiting confirmation. Review it before restarting.'); return }
-    setState(s => ({ ...s, prescriptionSignature: signature }))
     setFocus(null); setResetting(false)
     focusTarget.current = items[0]?.key
     setAnnouncement('Workout restarted. Previous sets and feedback cleared.')
@@ -119,9 +120,9 @@ function WorkoutRunner({ workoutId, date, p }) {
     <div className="workout-sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
     <main className="workout-session-body" style={{ paddingBottom: rest.active ? 250 : 180 }}>
       <DraftStatus draft={draft} />
-      {state.pendingSubmission && <div className="workout-session-notice" role="status">Your saved submission is awaiting confirmation. Confirm delivery before changing or restarting this workout.<br /><Button onClick={() => navigate(`/athlete/finish/${workoutId}?date=${date}`)}>Review saved submission</Button></div>}
+      {state.pendingSubmission && <div className="workout-session-notice" role="status">Your saved submission is awaiting confirmation. Confirm delivery before changing or restarting this workout.{changed && ' Your coach has changed the workout since. If the submission did not arrive, you will keep your sets for the exercises that stayed the same.'}<br /><Button onClick={() => navigate(`/athlete/finish/${workoutId}?date=${date}`)}>Review saved submission</Button></div>}
       {preview.error && <div className="workout-session-notice" role="alert">Could not refresh the full workout. Your last loaded workout is shown. Retry before marking sets or sending.<br /><Button onClick={preview.reload}>Retry workout</Button></div>}
-      {prescriptionChanged && <div className="workout-session-notice" role="alert">Your coach changed this workout after you started. Your progress is saved. Review the updated exercises, then start over to track this version. Ask your coach if you need to keep the earlier record.<br /><Button disabled={!!state.pendingSubmission} onClick={() => setResetting(true)}>Review restart</Button></div>}
+      {!changed && <CoachUpdateNotice update={state.coachUpdate} onDismiss={() => { focusTarget.current = openKey || 'finish'; setState(s => ({ ...s, coachUpdate: s.coachUpdate && { ...s.coachUpdate, seen: true } })) }} />}
       {!items.length && <WorkoutLoadState />}
       {items.map((it, i) => {
         const c = count(it), done = c >= it.sets, open = openKey === it.key
@@ -130,12 +131,13 @@ function WorkoutRunner({ workoutId, date, p }) {
           {open ? <section className="workout-exercise" aria-labelledby={`heading-${it.key}`}>
             <h2 id={`heading-${it.key}`} tabIndex={-1} ref={node => { headings.current[it.key] = node }}>{it.name}</h2>
             <div className="workout-exercise-dose">{it.dose}{it.rest ? ` · rest ${it.rest}s` : ''}</div>
+            <CoachMark mark={markOf(it)} />
             <ExerciseMedia exercise={it.exercise} compact />
             {it.cue && <p className="workout-exercise-cue">{it.cue}</p>}
             {it.duration > 0 && c < it.sets && <div className="workout-hold">
               <div className="workout-timer-line">
                 <span>{hold.active && state.hold.rowKey === it.key ? <><span className="workout-sr-only">Hold time remaining </span><span className="workout-timer-clock" role="timer" aria-live="off">{mmss(hold.left)}</span></> : `${it.duration}s hold timer`}</span>
-                <Button size="sm" disabled={blocked} onClick={() => setState(s => ({ ...s, rest: null, hold: hold.active && s.hold?.rowKey === it.key ? null : createRunTimer(it.duration, { rowKey: it.key, set: c + 1 }) }))}>{hold.active && state.hold.rowKey === it.key ? 'Cancel hold' : 'Start hold'}</Button>
+                <Button size="sm" disabled={blocked} onClick={() => edit(s => ({ ...s, rest: null, hold: hold.active && s.hold?.rowKey === it.key ? null : createRunTimer(it.duration, { rowKey: it.key, set: c + 1 }) }))}>{hold.active && state.hold.rowKey === it.key ? 'Cancel hold' : 'Start hold'}</Button>
               </div><p className="workout-set-help">The timer does not mark your set. Tap the set when finished.</p>
             </div>}
             <div className="workout-set-list" role="group" aria-label={`${it.name} sets`}>
@@ -144,8 +146,8 @@ function WorkoutRunner({ workoutId, date, p }) {
                 return <button key={n} type="button" className={`workout-set${next ? ' is-next' : ''}`} aria-pressed={isDone} disabled={blocked || (!next && !undo)} aria-label={`${it.name}, set ${n}${undo ? ', done, undo last set' : isDone ? ', done' : next ? ', mark complete' : ', complete earlier sets first'}`} onClick={() => tapSet(it, n)}>{isDone ? <Icon name="check" size={22} strokeWidth={3} /> : n}</button>
               })}
             </div><p className="workout-set-help">Tap the next set when you finish it. Tap the last completed set to undo it and cancel its timer.</p>
-          </section> : <button type="button" className={`workout-exercise-collapsed${done ? ' is-done' : ''}`} onClick={() => { focusTarget.current = it.key; setFocus(it.key) }} aria-label={`Open ${it.name}, ${c} of ${it.sets} sets complete`}>
-            <Icon name={done ? 'check' : 'forward'} size={20} /><span style={{ flex: 1 }}><span style={{ display: 'block', fontSize: 15, fontWeight: 600 }}>{it.name}</span><span style={{ display: 'block', fontSize: 12.5, color: 'var(--mu2)' }}>{it.dose}</span></span><span style={{ fontSize: 13 }}>{c}/{it.sets}</span>
+          </section> : <button type="button" className={`workout-exercise-collapsed${done ? ' is-done' : ''}`} onClick={() => { focusTarget.current = it.key; setFocus(it.key) }} aria-label={`Open ${it.name}, ${c} of ${it.sets} sets complete${{ new: ', added by your coach', changed: ', changed by your coach', restart: ', changed by your coach, start again', repeat: ', listed more than once, start again' }[markOf(it)] || ''}`}>
+            <Icon name={done ? 'check' : 'forward'} size={20} /><span style={{ flex: 1 }}><span style={{ display: 'block', fontSize: 15, fontWeight: 600 }}>{it.name}</span><span style={{ display: 'block', fontSize: 12.5, color: 'var(--mu2)' }}>{it.dose}</span><CoachMark mark={markOf(it)} /></span><span style={{ fontSize: 13 }}>{c}/{it.sets}</span>
           </button>}
         </div>
       })}

@@ -260,15 +260,122 @@ describe('athlete workout review and delivery', () => {
     expect(document.body.textContent).toContain('Workout sent')
     expect(router.state.location.pathname).toBe('/athlete/finish/workout')
   })
-  it('does not accept feedback edits as approval of a changed prescription', async () => {
-    const originalSignature = seed({ pp1: 1, em1: 1 })
-    api.preview = { ...api.preview, exercises: api.preview.exercises.map(row => row.id === 'm1' ? { ...row, sets: 4 } : row) }
+})
+
+describe('when the coach changes a workout in progress', () => {
+  // As save_workout stores a change: every row gets a new id.
+  const resave = (edit = rows => rows, version = 'v2') => {
+    const next = ({ exercises: api.preview.exercises, prehab: api.preview.prehabExercises })
+    const { exercises, prehab } = { ...next, ...edit(next) }
+    const fresh = (rows, lane) => rows.map((row, i) => ({ ...row, id: `${version}-${lane}${i}` }))
+    return { ...api.preview, exercises: fresh(exercises, 'm'), prehabExercises: fresh(prehab, 'p'), loadedAt: Date.now() }
+  }
+  const moreHolds = ({ exercises }) => ({ exercises: exercises.map(row => row.id === 'm2' || row.exercise_id === 'hold' ? { ...row, sets: 4 } : row) })
+  const notice = () => document.querySelector('.is-coach-update')?.textContent || ''
+  const sentItems = () => api.rpc.mock.calls.at(-1)[1].p_completion.items.map(it => [it.row_id, it.completed_sets, it.prescribed_sets])
+  const reject = { data: null, error: { code: 'P0001', message: 'Workout prescription changed. Return to the workout and review it before sending.' } }
+
+  it('keeps unchanged sets, restarts the changed row, and lets the athlete carry on', async () => {
+    seed({ pp1: 1, em1: 2, em2: 1 }, { feel: 'hard', rpe: 7, note: 'Tight hip' })
+    const before = readRun(...owner)
+    api.preview = resave(moreHolds)
+    await mount()
+    expect(notice()).toContain('We kept your sets for 2 exercises. 1 changed, so start that one again.')
+    expect(document.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('3')
+    expect(button('Open Squat Hold, 0 of 4 sets complete, changed by your coach, start again')).toBeTruthy()
+    const after = readRun(...owner)
+    expect(after).toMatchObject({ done: { 'pv2-p0': 1, 'ev2-m0': 2 }, feedback: before.feedback, startedAt: before.startedAt, submissionId: before.submissionId })
+    await click(setButton('Glute Bridge', 3))
+    expect(readRun(...owner).done['ev2-m0']).toBe(3)
+    expect(document.activeElement).toBe(document.querySelector('h2#heading-ev2-m1'))
+    await click(button('Got it'))
+    expect(notice()).toBe('')
+    expect(document.body.textContent).toContain('Changed by your coach. Start again.')
+  })
+  it('sends exactly the current workout from the review page, once the early finish is agreed again', async () => {
+    seed({ pp1: 1, em1: 3, em2: 2 }, { feel: 'good', rpe: null, note: '' })
+    api.preview = resave(moreHolds)
     await mount('finish')
-    expect(document.body.textContent).toContain('Your coach updated the prescription')
-    await click(document.querySelector('input[type="checkbox"]')); await click(button('Effort 4')); await changeNote('Keep this draft.')
+    expect(notice()).toContain('Your workout has not been sent yet')
     expect(sendButton().disabled).toBe(true)
-    expect(readRun(...owner).prescriptionSignature).toBe(originalSignature)
-    await click(sendButton()); expect(api.rpc).not.toHaveBeenCalled()
+    await click(document.querySelector('input[type="checkbox"]'))
+    await publish({ preview: resave(({ exercises }) => ({ exercises: [...exercises].reverse() }), 'v3') })
+    expect(document.querySelector('input[type="checkbox"]').checked).toBe(false)
+    await click(document.querySelector('input[type="checkbox"]')); await click(sendButton())
+    expect(sentItems()).toEqual([['v3-p0', 1, 1], ['v3-m0', 0, 4], ['v3-m1', 3, 3]])
+    expect(document.body.textContent).toContain('Workout sent')
+    expect(localStorage.getItem(`chalkup:run:${owner.join(':')}`)).toBeNull()
+  })
+  it('recovers when the server says the page was out of date', async () => {
+    seed({ pp1: 1, em1: 3, em2: 2 }, { feel: 'good', rpe: 5, note: 'Keep me' })
+    const latest = resave(moreHolds)
+    api.preview = { ...api.preview, loadedAt: 1, reload: vi.fn(() => { api.preview = { ...latest, loadedAt: Date.now() }; api.listeners.forEach(listener => listener()); return Promise.resolve(true) }) }
+    const { reload } = api.preview
+    api.result = Promise.resolve(reject)
+    await mount('finish'); await click(sendButton()); await settle()
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).toContain('Not sent, because your coach changed this workout')
+    expect(notice()).toContain('Not sent. Your coach updated this workout. We kept your sets for 2 exercises. 1 changed')
+    expect(readRun(...owner)).toMatchObject({ pendingSubmission: null, feedback: { feel: 'good', rpe: 5, note: 'Keep me' } })
+    expect(sendButton().disabled).toBe(true)
+    api.result = Promise.resolve({ data: 'receipt' })
+    await click(document.querySelector('input[type="checkbox"]')); await click(sendButton())
+    expect(sentItems()).toEqual([['v2-p0', 1, 1], ['v2-m0', 3, 3], ['v2-m1', 0, 4]])
+  })
+  it('does not touch a submission that may have arrived, then keeps its sets if it turns out it did not', async () => {
+    seed({ pp1: 1, em1: 3, em2: 2 }, { feel: 'good', rpe: null, note: '' })
+    api.result = Promise.resolve({ data: null, error: { message: 'Failed to fetch' } })
+    await mount('finish'); await click(sendButton())
+    const first = api.rpc.mock.calls[0][1]
+    await publish({ preview: resave(moreHolds) })
+    expect(readRun(...owner).pendingSubmission.payload).toEqual(first)
+    expect(document.body.textContent).toContain('Your coach has changed this workout since')
+    api.result = Promise.resolve(reject)
+    await click(button('Retry saved submission'))
+    expect(api.rpc.mock.calls[1][1]).toEqual(first)
+    expect(notice()).toContain('We kept your sets for 2 exercises')
+    expect(readRun(...owner).done).toEqual({ 'pv2-p0': 1, 'ev2-m0': 3 })
+  })
+  it('leaves the draft alone and loads the workout again when another tab has a newer version', async () => {
+    const newer = resave(moreHolds)
+    writeRun(...owner, state => ({ ...state, done: { 'pv2-p0': 1, 'ev2-m0': 2 }, prescriptionAt: Date.now() - 1000,
+      prescriptionSignature: runPrescriptionSignature(runItems(newer.exercises, newer.prehabExercises)) }))
+    const saved = JSON.stringify(readRun(...owner))
+    const reload = vi.fn()
+    api.preview = { ...api.preview, loadedAt: Date.now() - 5000, reload }
+    await mount()
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(setButton('Glute Bridge', 3).disabled).toBe(true)
+    await click(setButton('Glute Bridge', 3))
+    expect(JSON.stringify(readRun(...owner))).toBe(saved)
+    await publish({ preview: { ...newer, loadedAt: Date.now(), reload } })
+    await click(setButton('Glute Bridge', 3))
+    expect(readRun(...owner).done).toEqual({ 'pv2-p0': 1, 'ev2-m0': 3 })
+    expect(notice()).toBe('')
+  })
+  it('waits for a good load before moving anything', async () => {
+    seed({ pp1: 1, em1: 2 })
+    const saved = readRun(...owner)
+    api.preview = { ...resave(moreHolds), ready: false, error: new Error('Offline') }
+    await mount()
+    expect(readRun(...owner)).toEqual(saved)
+    expect(setButton('Glute Bridge', 3).disabled).toBe(true)
+    await publish({ preview: { ...api.preview, ready: true, error: null } })
+    expect(readRun(...owner).done).toEqual({ 'pv2-p0': 1, 'ev2-m0': 2 })
+  })
+  it('says so when a saved version can’t be read, and starts clean', async () => {
+    writeRun(...owner, state => ({ ...state, done: { em1: 2 }, prescriptionSignature: '[["broken' }))
+    await mount()
+    expect(notice()).toContain('We couldn’t match your saved sets to this workout, so it starts from the beginning')
+    expect(readRun(...owner).done).toEqual({})
+    expect(setButton('Warm Up', 1).disabled).toBe(false)
+  })
+  it('still lets the athlete start over on purpose', async () => {
+    seed({ em1: 2 }); api.preview = resave(moreHolds)
+    await mount(); await click(button('Start over')); await click(button('Clear and start over'))
+    expect(readRun(...owner)).toMatchObject({ done: {}, coachUpdate: null })
+    await click(setButton('Warm Up', 1))
+    expect(readRun(...owner).done).toEqual({ 'pv2-p0': 1 })
   })
 })
 

@@ -83,7 +83,8 @@ describe('saving over a workout athletes may have started', () => {
     await save()
     expect(title()).toBe('Save changes for 2 athletes?')
     expect(dialogs()[0].textContent).toContain('Ana P. and Leo K.')
-    expect(dialogs()[0].textContent).toContain('Anyone partway through will have to start over')
+    expect(dialogs()[0].textContent).toContain('Signed in: they keep their ticked sets for the 2 exercises you left the same. Sets ticked for the 1 exercise you removed are dropped.')
+    expect(dialogs()[0].textContent).toContain('On a share link, or a page opened before ChalkUP’s latest update: they start the whole workout over.')
     expect(dialogs()[0].textContent).toContain('can’t see who has started')
     expect(saves()).toBe(0)
     await click(button('Keep editing'))
@@ -106,6 +107,33 @@ describe('saving over a workout athletes may have started', () => {
     assign('ana'); await open(); await edit(); await save()
     expect(dialogs()).toHaveLength(0)
     expect(saves()).toBe(1)
+  })
+  it.each([
+    ['adds an exercise', () => click(button('+ Dead Bug'))],
+    ['moves one', () => { db.workouts = { ...db.workouts, workout_exercises: [row('squat', 0), row('bridge', 1)] } }],
+  ])('saves without asking signed-in athletes’ coach when a save only %s', async (_, edit) => {
+    db.exercises = [...library, ex('bug', 'Dead Bug', { category: 'prehab' })]
+    assign('ana'); await open(); await edit(); await save()
+    expect([dialogs().length, saves()]).toEqual([0, 1])
+  })
+  it('still asks about an athlete with no login, whose share link starts over after any change', async () => {
+    db.exercises = [...library, ex('bug', 'Dead Bug', { category: 'prehab' })]
+    db.athletes[1].user_id = null
+    assign('ana', 'leo'); await open(); await click(button('+ Dead Bug')); await save()
+    expect(title()).toBe('Save changes for 1 athlete?')
+    expect(dialogs()[0].textContent).toContain('Leo K.')
+    expect(dialogs()[0].textContent).not.toContain('Ana P.')
+    expect(dialogs()[0].textContent).toContain('Signed in: they keep every set they have ticked.')
+  })
+  it('counts a changed dose as starting that exercise again, and says when nothing is kept', async () => {
+    assign('ana'); await open()
+    await click([...document.querySelectorAll('button')].find(b => b.textContent.includes('Glute Bridge') && b.hasAttribute('aria-expanded')))
+    await click(button('More sets')); await save()
+    expect(dialogs()[0].textContent).toContain('they keep their ticked sets for the 2 exercises you left the same. They start 1 exercise again.')
+    await click(button('Keep editing'))
+    db.workouts = { ...db.workouts, workout_exercises: [row('row', 0)], workout_prehab: [] }
+    await save()
+    expect(dialogs()[0].textContent).toContain('no exercise stays the same, so they start again from the first set')
   })
   it('saves without asking when nobody has it, or everyone has sent today’s workout', async () => {
     await open(); await click(button('Remove Cat Cow')); await save()
@@ -134,6 +162,7 @@ describe('saving over a workout athletes may have started', () => {
     assign('ana'); await open(); await click(button('Remove Cat Cow'))
     broken = true; await save()
     expect(title()).toBe('Couldn’t check who has this workout')
+    expect(dialogs()[0].textContent).toContain('they keep their ticked sets for the 2 exercises you left the same')
     expect(saves()).toBe(0)
     await click(button('Check again'))
     expect(title()).toBe('Couldn’t check who has this workout')
@@ -215,6 +244,8 @@ describe('one dialog at a time', () => {
     expect(page()).toContain('Saved to your workouts')
   })
   it('asks after Randomize, and still offers Undo after going back', async () => {
+    // Doses the draw can't match, so it always changes every exercise.
+    db.workouts.workout_exercises.forEach(r => { r.sets = 5 })
     assign('ana'); await open()
     await click(button('Quick fill')); await click(document.querySelectorAll('[role=menuitem]')[1])
     await click(document.querySelector('dialog .ui-dialog-footer button:last-child'))
