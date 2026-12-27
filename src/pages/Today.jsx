@@ -9,6 +9,7 @@ import { todayLocal } from '../lib/streaks'
 import { feelOf } from '../lib/rosterStatus'
 import { mondayOfStr } from '../lib/dates'
 import ComposeDialog from '../components/ComposeDialog'
+import { CollectionStatus } from '../components/CollectionLoading'
 import { templatesFor } from '../lib/templates'
 import { completionSummary } from '../lib/workoutCompletion'
 import { notifyInboxChanged } from '../hooks/useInboxCount'
@@ -31,7 +32,7 @@ export default function Today() {
   const { user, coach } = useAuth()
   const isMobile = useIsMobile()
   const navigate = useNavigate()
-  const { loading, rows, feedback, programs, reload } = useRoster(user?.id)
+  const { loading, hasData, error, rows, feedback, programs, reload } = useRoster(user?.id)
   const [workouts, setWorkouts] = useState([])
   const [createOpen, setCreateOpen] = useState(false)
   const [compose, setCompose] = useState(null) // { row, reason }
@@ -88,7 +89,7 @@ export default function Today() {
 
   // ── pieces ──
   const search = (
-    <GlobalSearch athletes={rows.map(r => r.athlete)} programs={programs} workouts={workouts} />
+    <GlobalSearch athletes={rows.map(r => r.athlete)} programs={programs} workouts={workouts} ready={hasData} />
   )
 
   const createMenu = (
@@ -130,7 +131,7 @@ export default function Today() {
   const stats = (
     <section style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: isMobile ? 8 : 14 }}>
       <StatCard label={isMobile ? 'Trained' : 'Trained today'} value={trainedToday} note={`of ${dueToday.length}${isMobile ? '' : ' due'}`} />
-      <StatCard label="Need you" value={open.length} tone={needTone} border={open.length ? 'rgba(226,105,90,.45)' : undefined} note={isMobile ? '' : open.length === 0 ? 'all handled' : 'missed, flagged or at risk'} to="/athletes" />
+      <StatCard label="Need you" value={open.length} tone={needTone} border={open.length ? 'rgba(226,105,90,.45)' : undefined} note={isMobile ? '' : open.length === 0 ? (error ? 'may be out of date' : 'all handled') : 'missed, flagged or at risk'} to="/athletes" />
       <StatCard label="No program" value={noProgram.length} note={isMobile ? '' : 'athletes to assign'} to="/athletes" />
     </section>
   )
@@ -142,7 +143,8 @@ export default function Today() {
         <Label>{open.length} left</Label>
       </div>
       {open.length === 0 && needs.length === 0 && (
-        <EmptyState title="All clear for today">Everyone is either on track or has heard from you.</EmptyState>
+        error ? <EmptyState>This may be out of date. Retry to check who needs you.</EmptyState>
+          : <EmptyState title="All clear for today">Everyone is either on track or has heard from you.</EmptyState>
       )}
       {needs.map(({ row, reason }) => {
         const done = !!sent[row.athlete.id]
@@ -238,9 +240,8 @@ export default function Today() {
     <Layout>
       <div style={{ padding: isMobile ? 'max(18px, calc(var(--sat) + 10px)) 16px 24px' : '28px 36px 36px', display: 'flex', flexDirection: 'column', gap: isMobile ? 14 : 18 }}>
         {header}
-        {loading ? (
-          <div style={{ color: 'var(--mu)', padding: 24 }}>Loading…</div>
-        ) : (
+        {(loading || error) && <CollectionStatus name="athlete roster" loading={loading} error={error} onRetry={reload} />}
+        {hasData && (
           <>
             {stats}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, alignItems: 'flex-start' }}>
@@ -311,7 +312,7 @@ function shortName(full) {
   return l ? `${f} ${l[0]}.` : f
 }
 
-function GlobalSearch({ athletes, programs, workouts }) {
+function GlobalSearch({ athletes, programs, workouts, ready }) {
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(false)
   const ref = useRef(null)
@@ -336,7 +337,7 @@ function GlobalSearch({ athletes, programs, workouts }) {
       <SearchBox value={q} onChange={v => { setQ(v); setOpen(true) }} placeholder="Search athletes, workouts" label="Search athletes, programs and workouts" style={{ width: 260 }} />
       {open && term && (
         <div role="listbox" aria-label="Search results" style={{ position: 'absolute', top: 42, left: 0, right: 0, zIndex: 41, background: 'var(--s2)', border: '1px solid var(--br2)', borderRadius: 10, padding: 4, boxShadow: '0 12px 32px rgba(0,0,0,.45)' }}>
-          {hits.length === 0 && <div style={{ padding: '10px 12px', fontSize: 13, color: 'var(--mu2)' }}>No matches.</div>}
+          {hits.length === 0 && <div style={{ padding: '10px 12px', fontSize: 13, color: 'var(--mu2)' }}>{ready ? 'No matches.' : 'Athletes and programs haven’t loaded yet.'}</div>}
           {hits.map(h => (
             <Link key={h.kind + h.href} to={h.href} role="option" onClick={() => setOpen(false)}
               style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '9px 12px', borderRadius: 8, fontSize: 13.5 }}>

@@ -7,8 +7,12 @@ export function useAthleteStreak(athleteId) {
   const refresh = useCallback(async () => {
     if (!athleteId) { setState(s => ({ ...s, loading: false })); return }
     setState(s => ({ ...s, loading: true }))
-    const result = await computeSingleAthleteStreak(athleteId)
-    setState({ loading: false, ...(result || { streak: 0, todayDue: true, todayWorkoutId: null, todayLogged: false }) })
+    try {
+      const result = await computeSingleAthleteStreak(athleteId)
+      setState({ loading: false, ...(result || { streak: 0, todayDue: true, todayWorkoutId: null, todayLogged: false }) })
+    } catch {
+      setState(s => ({ ...s, loading: false }))
+    }
   }, [athleteId])
 
   useEffect(() => { refresh() }, [refresh])
