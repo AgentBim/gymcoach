@@ -108,8 +108,9 @@ export default function WorkoutBuilder() {
   const [libOpen, setLibOpen] = useState(false)
   const [expanded, setExpanded] = useState(null)
   const { toast, say, offer } = useUndoToast({
-    // Phones and tablets keep Save fixed at the bottom; sit just above it.
-    bottomOffset: isMobile ? `calc(${saveBarHeight + (isPhone ? 75 : 10)}px + ${isPhone ? 'env(safe-area-inset-bottom)' : '0px'})` : undefined,
+    // Phones and tablets keep Save fixed at the bottom; sit just above it. On
+    // desktop, clear the bottom Save's message.
+    bottomOffset: isMobile ? `calc(${saveBarHeight + (isPhone ? 75 : 10)}px + ${isPhone ? 'env(safe-area-inset-bottom)' : '0px'})` : error && saveSpot === 'bar' ? 170 : undefined,
   })
   const fillUndo = useQuickFillUndo({ offer, say, apply: draft => {
     change(() => { setSelected(draft.selected); setPrehab(draft.prehab); setExpanded(null) })

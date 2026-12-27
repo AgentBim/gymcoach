@@ -53,7 +53,7 @@ export function useQuickFillUndo({ offer, say, apply }) {
         <Button variant="danger" onClick={restoreOriginal} style={wide}>Go back to original</Button>
       </>}>
       <p style={{ fontSize: 14, lineHeight: 1.45 }}>You made changes after using Quick fill. Going back to the original removes them.
-        {state.current?.edited && ' Your edited version is how the workout was just before the last Quick fill that followed your changes.'}</p>
+        {state.current?.edited && ' You can also go back to your edited version, from just before the last Quick fill.'}</p>
     </Dialog>
   )
   return { begin, touch, forget, offerUndo, dialog }
