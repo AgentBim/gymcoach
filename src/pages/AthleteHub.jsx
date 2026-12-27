@@ -51,7 +51,7 @@ export default function AthleteHub() {
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const today = todayLocal()
-  const { streak } = useAthleteStreak(id)
+  const { streak, refresh: refreshStreak } = useAthleteStreak(id)
 
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
@@ -261,7 +261,7 @@ export default function AthleteHub() {
   }
 
   if (loading) return <Layout><div style={{ padding: 40, color: 'var(--mu)' }}>Loading…</div></Layout>
-  const loadStatus = loadError && <CollectionStatus name="athlete" error={loadError} onRetry={load} />
+  const loadStatus = loadError && <CollectionStatus name="athlete" error={loadError} onRetry={() => { load(); refreshStreak() }} />
   if (!athlete && loadError) return <Layout><Page>{loadStatus}</Page></Layout>
   if (!athlete) return <Layout><div style={{ padding: 40, color: 'var(--mu)' }}>Athlete not found</div></Layout>
 

@@ -143,6 +143,7 @@ describe('athlete page', () => {
     await click(button('Retry'))
     expect(text()).toContain('Test Athlete')
     expect(text()).not.toContain('Couldn’t load athlete')
+    expect(text()).toMatch(/Streak[1-9]/) // the streak reloads too
   })
   it('still says when the athlete does not exist', async () => {
     tables.athletes = []
