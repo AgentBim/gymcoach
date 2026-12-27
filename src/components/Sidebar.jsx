@@ -1,7 +1,7 @@
-import { NavLink, useNavigate } from 'react-router-dom'
-import { useAuth } from '../hooks/useAuth'
+import { NavLink } from 'react-router-dom'
 import { useInboxCount } from '../hooks/useInboxCount'
-import { Avatar, Icon } from './ui'
+import { SidebarAccount } from './CoachAccount'
+import { Icon } from './ui'
 
 // The four coach destinations from the redesign mockup. Shared with BottomNav.
 export const COACH_NAV = [
@@ -12,14 +12,7 @@ export const COACH_NAV = [
 ]
 
 export default function Sidebar() {
-  const { coach, signOut } = useAuth()
-  const navigate = useNavigate()
   const unread = useInboxCount()
-
-  async function handleSignOut() {
-    await signOut()
-    navigate('/login')
-  }
 
   return (
     <aside style={{ width: 220, minWidth: 220, background: 'var(--s1)', borderRight: '1px solid var(--br)', display: 'flex', flexDirection: 'column', height: '100vh', position: 'sticky', top: 0, padding: '20px 14px' }}>
@@ -39,13 +32,7 @@ export default function Sidebar() {
         ))}
       </nav>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: 12, borderTop: '1px solid var(--br)' }}>
-        <Avatar name={coach?.full_name || 'Coach'} size={32} />
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{coach?.full_name || 'Coach'}</div>
-          <button onClick={handleSignOut} style={{ background: 'none', border: 'none', padding: 0, fontSize: 12, color: 'var(--mu2)', cursor: 'pointer' }}>Sign out</button>
-        </div>
-      </div>
+      <SidebarAccount />
     </aside>
   )
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import Layout from '../components/Layout'
 import { assignmentIsActive } from '../lib/workoutAssignmentStatus'
@@ -13,11 +13,13 @@ import { useAuth } from '../hooks/useAuth'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useWorkoutPreview } from '../lib/useWorkoutPreview'
 import { useAthleteStreak } from '../hooks/useAthleteStreak'
+import { CannotRestore, useUndoToast } from '../hooks/useUndoToast'
+import UnsavedChanges from '../components/UnsavedChanges'
 import { todayLocal, shiftDateStr } from '../lib/streaks'
 import { nextMondayStr, mondayOfStr, fmtShort, fmtMonthDay } from '../lib/dates'
 import { athleteStats, buildWeek, programProgress, programWeekOf, weekRange, weeklyTrend } from '../lib/athleteWeek'
 import { feelOf } from '../lib/rosterStatus'
-import { Avatar, Button, Card, Chip, Dialog, EmptyState, Icon, Label, Page, Segmented, UndoToast } from '../components/ui'
+import { Avatar, Button, Card, Chip, Dialog, EmptyState, Icon, Label, Page, Segmented } from '../components/ui'
 
 const TYPE_OPTS = [{ value: 'training', label: 'Training' }, { value: 'rest', label: 'Rest' }, { value: 'recovery', label: 'Recovery' }]
 const STATUS_TEXT = { done: 'Done', missed: 'Missed', due: 'Due, not logged', scheduled: 'Scheduled', optional: 'Optional', rest: '' }
@@ -78,7 +80,7 @@ export default function AthleteHub() {
   const [shiftDate, setShiftDate] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [toast, setToast] = useState('')
+  const { toast, say, offerUndo } = useUndoToast()
   const [inviteCopied, setInviteCopied] = useState(false)
 
   const load = useCallback(async () => {
@@ -190,16 +192,18 @@ export default function AthleteHub() {
     setBusy(false)
     if (e) { setError(e.message); return }
     setAdjusting(false); setPending({})
-    setToast(`${first}'s week updated. They see it in the portal now.`)
+    say(`${first}'s week updated. They see it in the portal now.`)
     load()
   }
+  function openDialog(name) { setError(''); setDialog(name) }
+  function closeDialog() { setError(''); setDialog(null) }
   async function resetAll() {
-    setBusy(true)
+    setBusy(true); setError('')
     const { error: e } = await supabase.rpc('reset_athlete_day_overrides', { p_athlete_id: id, p_from: today })
     setBusy(false)
+    if (e) { setError(e.message); return }
     setDialog(null)
-    if (e) { setToast(e.message); return }
-    setToast(`${first} is back on the program week`)
+    say(`${first} is back on the program week`)
     load()
   }
 
@@ -211,7 +215,7 @@ export default function AthleteHub() {
     setBusy(false)
     if (e) { setError(e.message); return }
     setDialog(null)
-    setToast(pickProgram ? `Program set to ${programs.find(p => p.id === pickProgram)?.name}` : 'Program removed')
+    say(pickProgram ? `Program set to ${programs.find(p => p.id === pickProgram)?.name}` : 'Program removed')
     load()
   }
   async function shiftStart() {
@@ -221,7 +225,7 @@ export default function AthleteHub() {
     setBusy(false)
     if (e) { setError(e.message); return }
     setDialog(null)
-    setToast(`Start moved to ${fmtShort(shiftDate)}`)
+    say(`Start moved to ${fmtShort(shiftDate)}`)
     load()
   }
 
@@ -229,7 +233,7 @@ export default function AthleteHub() {
   async function invite() {
     const token = crypto.randomUUID()
     const { data, error: failure } = await supabase.from('athletes').update({ invite_token: token, invite_sent_at: new Date().toISOString() }).eq('id', id).select('invite_token').single()
-    if (failure || !data) { setToast('Could not create the invite. Please try again.'); return }
+    if (failure || !data) { say('Could not create the invite. Please try again.'); return }
     setAthlete(previous => ({ ...previous, invite_token: data.invite_token }))
   }
   function copyInvite() {
@@ -238,30 +242,50 @@ export default function AthleteHub() {
     setTimeout(() => setInviteCopied(false), 2000)
   }
   async function resetPortal() {
-    setBusy(true)
+    setBusy(true); setError('')
     const { data, error: e } = await supabase.rpc('reset_athlete_portal_access', { p_athlete_id: id })
     setBusy(false)
+    if (e) { setError(e.message); return }
     setDialog(null)
-    if (e) { setToast(e.message); return }
     if (data) setAthlete(previous => ({ ...previous, user_id: null, email: null, invite_token: data.invite_token }))
-    setToast('Portal access reset. Send a fresh invite link.')
+    say('Portal access reset. Send a fresh invite link.')
   }
+  // Removing only marks the assignment as revoked, so Undo brings back the same
+  // one: its share link, assigned date and expiry.
+  const removing = useRef(new Set())
   async function removeAssignment(a) {
+    if (removing.current.has(a.id)) return
+    removing.current.add(a.id)
+    const name = a.workouts?.name || 'Workout'
     try {
       const { data, error: failure } = await supabase.from('workout_assignments')
         .update({ revoked_at: new Date().toISOString() }).eq('id', a.id).eq('athlete_id', id)
         .eq('assignment_token', a.assignment_token).is('revoked_at', null).select('id').single()
       if (failure || !data) throw new Error('Remove failed')
-      setToast(`Removed ${a.workouts?.name || 'workout assignment'}`)
-      load()
+      offerUndo({
+        message: `Removed ${name}`,
+        restored: `${name} is assigned again, with the same link`,
+        failed: `Couldn’t undo. ${name} is still removed.`,
+        restore: () => restoreAssignment(a),
+      })
+      await load()
     } catch {
-      setToast('Could not remove the assignment. Please try again.')
+      say('Could not remove the assignment. Please try again.')
     }
+    removing.current.delete(a.id)
+  }
+  async function restoreAssignment(a) {
+    const { data, error: failure } = await supabase.from('workout_assignments')
+      .update({ revoked_at: null }).eq('id', a.id).eq('athlete_id', id)
+      .eq('assignment_token', a.assignment_token).select('id')
+    if (failure) throw failure
+    load()
+    if (!data?.length) throw new CannotRestore('This workout was assigned again or deleted since, so nothing was changed.')
   }
   function copyLink(a) {
     if (!assignmentIsActive(a) || !a.assignment_token) return
     navigator.clipboard.writeText(`${window.location.origin}/share/${a.assignment_token}`)
-    setToast('Athlete link copied')
+    say('Athlete link copied')
   }
 
   if (loading) return <Layout><div style={{ padding: 40, color: 'var(--mu)' }}>Loading…</div></Layout>
@@ -322,7 +346,7 @@ export default function AthleteHub() {
           <button type="button" aria-label="Next week" onClick={() => gotoWeek(offset + 1)} disabled={offset >= 8} style={navBtn}><Icon name="forward" size={16} /></button>
           <span style={{ flex: 1 }} />
           {program && <Chip>{program.name}</Chip>}
-          {!adjusting && hasUpcomingOverrides && <><Chip tone="amber">Adjusted for {first}</Chip><Button size="sm" onClick={() => setDialog('reset')}>Reset to program</Button></>}
+          {!adjusting && hasUpcomingOverrides && <><Chip tone="amber">Adjusted for {first}</Chip><Button size="sm" onClick={() => openDialog('reset')}>Reset to program</Button></>}
           {!adjusting && !weekIsPast && <Button size="sm" onClick={() => { setAdjusting(true); setPending({}) }}>Adjust week</Button>}
           {weekIsPast && <Chip>Finished, read only</Chip>}
         </div>
@@ -337,7 +361,7 @@ export default function AthleteHub() {
             <Button size="sm" onClick={() => { setAdjusting(false); setPending({}) }}>Cancel</Button>
           </div>
         )}
-        {error && <p role="alert" style={{ fontSize: 12.5, color: '#E2695A' }}>{error}</p>}
+        {error && !dialog && <p role="alert" style={{ fontSize: 12.5, color: '#E2695A' }}>{error}</p>}
 
         {dayTiles}
 
@@ -440,7 +464,7 @@ export default function AthleteHub() {
       ) : <p style={{ fontSize: 13.5, color: 'var(--mu2)', lineHeight: 1.5 }}>No program, so every day counts toward {first}'s streak.</p>}
       <div style={{ display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
         {program && <Button size="sm" onClick={() => navigate(`/plan/programs/${program.id}`)}>Open program</Button>}
-        <Button size="sm" onClick={() => { setPickProgram(athlete.active_program_id); setError(''); setDialog('program') }}>Change</Button>
+        <Button size="sm" onClick={() => { setPickProgram(athlete.active_program_id); openDialog('program') }}>Change</Button>
         {program && <Button size="sm" onClick={() => { setShiftDate(athlete.program_started_on || today); setError(''); setDialog('shift') }}>Shift start</Button>}
       </div>
     </Card>
@@ -473,12 +497,14 @@ export default function AthleteHub() {
       </div>
       {assignments.length === 0 && <p style={{ fontSize: 13, color: 'var(--mu2)', padding: '6px 0' }}>Nothing assigned outside the program.</p>}
       {assignments.map(a => (
-        <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, borderTop: '1px solid var(--br)' }}>
-          <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.workouts?.name}</span>
-          {assignmentIsActive(a) ? <>
-            <span style={{ fontSize: 12, color: 'var(--mu)' }}>Assigned {fmtMonthDay(a.assigned_at.slice(0, 10))}</span>
+        <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 56, borderTop: '1px solid var(--br)' }}>
+          <div style={{ flex: 1, minWidth: 0, padding: '8px 0' }}>
+            <div style={{ fontSize: 13.5, fontWeight: 600, overflowWrap: 'anywhere' }}>{a.workouts?.name}</div>
+            <div style={{ fontSize: 12, color: 'var(--mu2)', marginTop: 2 }}>{assignmentIsActive(a) ? `Assigned ${fmtMonthDay(a.assigned_at.slice(0, 10))}` : 'Expired'}</div>
+          </div>
+          {assignmentIsActive(a) && (
             <button type="button" aria-label={`Copy link for ${a.workouts?.name}`} onClick={() => copyLink(a)} style={iconBtn}><Icon name="link" size={15} /></button>
-          </> : <span style={{ fontSize: 12, color: 'var(--mu2)' }}>Expired</span>}
+          )}
           <button type="button" aria-label={`Remove ${a.workouts?.name}`} onClick={() => removeAssignment(a)} style={iconBtn}><Icon name="close" size={15} /></button>
         </div>
       ))}
@@ -491,7 +517,7 @@ export default function AthleteHub() {
       {athlete.user_id ? (
         <>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, color: 'var(--ac)' }}><Icon name="check" size={16} />Linked{masked ? ` to ${masked}` : ''}</div>
-          <Button size="sm" variant="danger" style={{ marginTop: 12 }} onClick={() => setDialog('portal')}>Reset portal access</Button>
+          <Button size="sm" variant="danger" style={{ marginTop: 12 }} onClick={() => openDialog('portal')}>Reset portal access</Button>
         </>
       ) : athlete.invite_token ? (
         <Button size="sm" icon={inviteCopied ? 'check' : 'link'} onClick={copyInvite}>{inviteCopied ? 'Copied' : 'Copy invite link'}</Button>
@@ -555,8 +581,8 @@ export default function AthleteHub() {
       </Page>
 
       {dialog === 'program' && (
-        <Dialog title="Change program" subtitle={`${first} keeps their history. The new program starts next Monday, ${fmtShort(nextMondayStr(today))}.`} onClose={() => setDialog(null)} busy={busy}
-          footer={<><Button onClick={() => setDialog(null)}>Cancel</Button><Button variant="primary" onClick={changeProgram} disabled={busy}>{busy ? 'Saving…' : 'Save change'}</Button></>}>
+        <Dialog title="Change program" subtitle={`${first} keeps their history. The new program starts next Monday, ${fmtShort(nextMondayStr(today))}.`} onClose={closeDialog} busy={busy}
+          footer={<><Button onClick={closeDialog}>Cancel</Button><Button variant="primary" onClick={changeProgram} disabled={busy}>{busy ? 'Saving…' : 'Save change'}</Button></>}>
           <div role="radiogroup" aria-label="Program" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {[...programs.map(p => ({ id: p.id, name: p.name, meta: `${p.duration_weeks} weeks` })), { id: null, name: 'No program', meta: `Every day counts toward ${first}'s streak` }].map(g => {
               const on = pickProgram === g.id
@@ -575,8 +601,8 @@ export default function AthleteHub() {
       )}
 
       {dialog === 'shift' && (
-        <Dialog title="Shift start" subtitle="Week 1 is the calendar week of this date." onClose={() => setDialog(null)} busy={busy}
-          footer={<><Button onClick={() => setDialog(null)}>Cancel</Button><Button variant="primary" onClick={shiftStart} disabled={busy || !shiftDate}>{busy ? 'Saving…' : 'Save'}</Button></>}>
+        <Dialog title="Shift start" subtitle="Week 1 is the calendar week of this date." onClose={closeDialog} busy={busy}
+          footer={<><Button onClick={closeDialog}>Cancel</Button><Button variant="primary" onClick={shiftStart} disabled={busy || !shiftDate}>{busy ? 'Saving…' : 'Save'}</Button></>}>
           <input type="date" aria-label="Program start date" value={shiftDate} onChange={e => setShiftDate(e.target.value)}
             style={{ minHeight: 44, background: 'var(--bg)', border: '1px solid var(--br2)', borderRadius: 10, color: 'var(--tx)', padding: '0 12px', fontSize: 15 }} />
           {error && <p role="alert" style={{ fontSize: 12.5, color: '#E2695A' }}>{error}</p>}
@@ -584,17 +610,21 @@ export default function AthleteHub() {
       )}
 
       {dialog === 'reset' && (
-        <Dialog title={`Reset ${first}'s week?`} subtitle={`This removes every personal change from today on, so ${first} is back on the program.`} onClose={() => setDialog(null)} busy={busy}
-          footer={<><Button onClick={() => setDialog(null)}>Cancel</Button><Button variant="primary" onClick={resetAll} disabled={busy}>Reset to program</Button></>} />
+        <Dialog title={`Reset ${first}'s week?`} subtitle={`This removes every personal change from today on, so ${first} is back on the program.`} onClose={closeDialog} busy={busy}
+          footer={<><Button onClick={closeDialog}>Cancel</Button><Button variant="primary" onClick={resetAll} disabled={busy}>{busy ? 'Resetting…' : 'Reset to program'}</Button></>}>
+          {error && <p role="alert" style={{ fontSize: 12.5, color: '#E2695A' }}>{error}</p>}
+        </Dialog>
       )}
 
       {dialog === 'portal' && (
-        <Dialog title="Reset portal access?" subtitle={`${first}'s current login stops working and they'll need a fresh invite link. Workout history, streak and program stay intact.`} onClose={() => setDialog(null)} busy={busy}
-          footer={<><Button onClick={() => setDialog(null)}>Cancel</Button><Button variant="danger" onClick={resetPortal} disabled={busy}>{busy ? 'Resetting…' : 'Reset portal access'}</Button></>} />
+        <Dialog title="Reset portal access?" subtitle={`${first}'s current login stops working and they'll need a fresh invite link. Workout history, streak and program stay intact.`} onClose={closeDialog} busy={busy}
+          footer={<><Button onClick={closeDialog}>Cancel</Button><Button variant="danger" onClick={resetPortal} disabled={busy}>{busy ? 'Resetting…' : 'Reset portal access'}</Button></>}>
+          {error && <p role="alert" style={{ fontSize: 12.5, color: '#E2695A' }}>{error}</p>}
+        </Dialog>
       )}
 
       {dialog === 'assign' && (
-        <AssignWorkoutDialog athletes={[athlete]} coachId={user.id} onClose={() => setDialog(null)} onDone={msg => { setToast(msg); load() }} />
+        <AssignWorkoutDialog athletes={[athlete]} coachId={user.id} onClose={() => setDialog(null)} onDone={msg => { say(msg); load() }} />
       )}
 
       {compose && (
@@ -602,13 +632,14 @@ export default function AthleteHub() {
           templates={templatesFor(compose.kind, athlete, compose.extra)}
           initial={compose.kind === 'message' ? '' : templatesFor(compose.kind, athlete, compose.extra)[0].text}
           onClose={() => setCompose(null)}
-          onSent={() => { if (compose.kind === 'nudge') setNudged(true); setToast(`Sent in-app to ${athlete.full_name}`); load() }} />
+          onSent={() => { if (compose.kind === 'nudge') setNudged(true); say(`Sent in-app to ${athlete.full_name}`); load() }} />
       )}
 
-      {toast && <UndoToast message={toast} onClose={() => setToast('')} />}
+      {toast}
+      <UnsavedChanges signOutOnly dirty={Object.keys(pending).length > 0} saving={busy && adjusting} noun="week changes" />
     </Layout>
   )
 }
 
 const navBtn = { width: 36, height: 36, display: 'grid', placeItems: 'center', border: '1px solid var(--br2)', borderRadius: 8, background: 'transparent', color: 'var(--tx)', cursor: 'pointer' }
-const iconBtn = { width: 32, height: 32, display: 'grid', placeItems: 'center', border: 'none', background: 'transparent', color: 'var(--mu2)', cursor: 'pointer' }
+const iconBtn = { width: 44, height: 44, flexShrink: 0, display: 'grid', placeItems: 'center', border: 'none', background: 'transparent', color: 'var(--mu2)', cursor: 'pointer' }

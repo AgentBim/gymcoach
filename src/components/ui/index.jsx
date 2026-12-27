@@ -203,18 +203,24 @@ export function Dialog({ title, subtitle, onClose, children, footer, width = 480
 }
 
 // Light toast with an optional Undo, as in the mockup's destructive actions.
-export function UndoToast({ message, onUndo, onClose, ms = 6000, bottomOffset }) {
+// error stays until it is dismissed, so a failed Undo can be retried. The
+// countdown also waits while a keyboard user is on the toast's button.
+export function UndoToast({ message, onUndo, onClose, ms = 6000, bottomOffset, actionLabel = 'Undo', autoFocus = false, error = false }) {
   const isMobile = useIsMobile()
+  const [held, setHeld] = useState(false)
   useEffect(() => {
+    if (error || held) return
     const t = setTimeout(onClose, ms)
     return () => clearTimeout(t)
-  }, [message])
+  }, [message, error, held])
   return (
-    <div role="status"
+    <div role={error ? 'alert' : 'status'} className="ui-toast"
+      onFocus={e => setHeld(e.target.matches(':focus-visible'))} onBlur={() => setHeld(false)}
       style={{ position: 'fixed', bottom: bottomOffset ?? (isMobile ? 'calc(76px + env(safe-area-inset-bottom))' : 24), left: isMobile ? 16 : '50%', right: isMobile ? 16 : 'auto', transform: isMobile ? 'none' : 'translateX(-50%)',
-        zIndex: 450, display: 'flex', alignItems: 'center', gap: 10, padding: '8px 8px 8px 14px', borderRadius: 12, background: 'var(--s2)', border: '1px solid var(--ac)', fontSize: 13, fontWeight: 600, maxWidth: isMobile ? 'none' : 480 }}>
-      <span style={{ flex: 1 }}>{message}</span>
-      {onUndo && <button type="button" onClick={onUndo} style={{ minHeight: 40, padding: '0 12px', background: 'none', border: 'none', color: 'var(--ac)', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Undo</button>}
+        zIndex: 450, display: 'flex', alignItems: 'center', gap: 10, padding: '8px 8px 8px 14px', borderRadius: 12, background: 'var(--s2)', border: `1px solid ${error ? '#E2695A' : 'var(--ac)'}`, fontSize: 13, fontWeight: 600, maxWidth: isMobile ? 'none' : 480 }}>
+      <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{message}</span>
+      {onUndo && <button type="button" autoFocus={autoFocus} onClick={onUndo} style={{ minWidth: 44, minHeight: 44, padding: '0 12px', background: 'none', border: 'none', color: 'var(--ac)', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>{actionLabel}</button>}
+      {error && <button type="button" aria-label="Dismiss" onClick={onClose} style={{ width: 44, height: 44, flexShrink: 0, display: 'grid', placeItems: 'center', background: 'none', border: 'none', color: 'var(--mu2)', cursor: 'pointer' }}><Icon name="close" size={16} /></button>}
     </div>
   )
 }

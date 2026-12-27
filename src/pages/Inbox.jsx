@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import Layout from '../components/Layout'
+import UnsavedChanges from '../components/UnsavedChanges'
 import ComposeDialog from '../components/ComposeDialog'
 import WorkoutCompletionReview from '../components/WorkoutCompletionReview'
 import { supabase } from '../lib/supabase'
@@ -167,6 +168,7 @@ function ThreadView({ thread, today, onBack, onChanged, setToast }) {
         )}
       </div>
 
+      <UnsavedChanges signOutOnly dirty={Boolean(draft.trim())} saving={sending} noun="reply" />
       <div style={{ padding: '12px 16px 14px', borderTop: '1px solid var(--br)', display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {templates.map(t => <button key={t.label} type="button" onClick={() => setDraft(t.text)} style={{ minHeight: 32, padding: '0 12px', borderRadius: 16, border: '1px solid var(--br2)', background: 'transparent', color: 'var(--tx)', fontSize: 12.5, cursor: 'pointer' }}>{t.label}</button>)}

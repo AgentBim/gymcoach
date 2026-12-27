@@ -176,10 +176,10 @@ function FeedbackForm({ exercises, onSubmit }) {
       <div style={{ background: 'var(--s2)', border: '1px solid var(--br)', borderRadius: 12, padding: 16, marginBottom: 12 }}>
         <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--mu)', textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 4 }}>Effort level (RPE)</div>
         <div style={{ fontSize: 11, color: 'var(--mu)', marginBottom: 12 }}>1 = very easy · 10 = maximum effort</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(10, 1fr)', gap: 4 }}>
+        <div role="group" aria-label="Effort level, 1 to 10" style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(44px, 1fr))', gap: 6 }}>
           {[1,2,3,4,5,6,7,8,9,10].map(n => (
-            <button key={n} onClick={() => setRpe(n)} style={{
-              width: 36, height: 36, borderRadius: 8, border: 'none', cursor: 'pointer', fontSize: 13, fontWeight: 500,
+            <button key={n} type="button" aria-pressed={rpe === n} onClick={() => setRpe(n)} style={{
+              minHeight: 44, borderRadius: 8, border: 'none', cursor: 'pointer', fontSize: 13, fontWeight: 500,
               background: rpe === n ? 'var(--ac)' : 'var(--br)',
               color: rpe === n ? 'var(--ac-ink)' : 'var(--mu)',
               transition: 'all .1s',

@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useCollectionLoad } from '../hooks/useCollectionLoad'
+import { CannotRestore, useUndoToast } from '../hooks/useUndoToast'
 import Layout from '../components/Layout'
 import { CollectionStatus } from '../components/CollectionLoading'
 import PlanTabs from '../components/PlanTabs'
@@ -19,7 +20,7 @@ import { todayLocal } from '../lib/streaks'
 import { nextMondayStr, fmtShort } from '../lib/dates'
 import { impactForWeek, athleteWeek } from '../lib/programImpact'
 import { DAYS, buildSavePayload, cellKey, copyWeeks, draftPreview, parseCellKey, pruneDraftWorkouts, weekHasDays } from '../lib/programGenerator'
-import { Avatar, Button, Card, Chip, Dialog, Icon, Label, Segmented, UndoToast } from '../components/ui'
+import { Avatar, Button, Card, Chip, Dialog, Icon, Label, Segmented } from '../components/ui'
 
 const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const DAY_TYPES = [['training', 'Training'], ['rest', 'Rest'], ['recovery', 'Recovery'], ['competition', 'Meet']]
@@ -95,6 +96,7 @@ function ProgramEditor({ id }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [viewWeek, setViewWeek] = useState(1)
+  const weekStrip = useRef(null)
   const [dirty, setDirty] = useState(false)
   const [previewPanel, setPreviewPanel] = useState(null)
   const [fillOpen, setFillOpen] = useState(false)
@@ -106,7 +108,7 @@ function ProgramEditor({ id }) {
   const [applyFrom, setApplyFrom] = useState('next') // 'next' = leave this week, 'now' = update now
   const [keepAdj, setKeepAdj] = useState('keep')
   const [adjusted, setAdjusted] = useState([]) // [{ athlete_id, date }] upcoming personal changes
-  const [toast, setToast] = useState('')
+  const { toast, say, offerUndo } = useUndoToast()
   const errorRef = useRef(null)
 
   // The program and its schedule load together. Saving replaces the whole
@@ -140,6 +142,13 @@ function ProgramEditor({ id }) {
   useEffect(() => { fetchWorkouts() }, [user, id])
   useEffect(() => { ensurePool() }, [])
   useEffect(() => { if (error) errorRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [error])
+
+  // Keep the selected week in view on phones, moving only the strip.
+  useEffect(() => {
+    const strip = weekStrip.current
+    const selected = strip?.querySelector('[aria-pressed="true"]')
+    if (selected) strip.scrollLeft = selected.offsetLeft - strip.offsetLeft - (strip.clientWidth - selected.offsetWidth) / 2
+  }, [viewWeek, weeks, isMobile, ready])
 
   const workoutsById = useMemo(
     () => Object.fromEntries([...linkedWorkouts, ...workouts].map(w => [w.id, w])),
@@ -292,7 +301,7 @@ function ProgramEditor({ id }) {
   function copyDown(week) {
     const r = copyWeeks({ days, draftWorkouts }, { source: week, targets: [week + 1], mode: 'link', conflict: 'replace', copyDayTypes: true, copyNotes: true, progress: false })
     applyTool('Copy down', r.days, r.draftWorkouts)
-    setToast(`Week ${week} copied to week ${week + 1}`)
+    say(`Week ${week} copied to week ${week + 1}`)
   }
 
   // What a cell's workout is, whether saved or still a draft.
@@ -339,7 +348,7 @@ function ProgramEditor({ id }) {
   function askSave() {
     if (!ready || !athletesReady || saving) return
     if (!name.trim()) { setError('Program name is required'); return }
-    if (!dirty) { setToast('Nothing to save'); return }
+    if (!dirty) { say('Nothing to save'); return }
     setError('')
     if (isEdit && onProgram.length > 0) {
       setAdjusted([])
@@ -379,22 +388,43 @@ function ProgramEditor({ id }) {
       return
     }
     await Promise.all([fetchProgram(), fetchWorkouts()])
-    setToast(onProgram.length ? `Saved. ${onProgram.length} athlete${onProgram.length === 1 ? '' : 's'} on it ${applyFrom === 'now' ? 'see it now' : 'see it from their next pass'}.` : 'Saved.')
+    say(onProgram.length ? `Saved. ${onProgram.length} athlete${onProgram.length === 1 ? '' : 's'} on it ${applyFrom === 'now' ? 'see it now' : 'see it from their next pass'}.` : 'Saved.')
   }
 
   // ── athletes on this program (applies immediately, separate from the draft) ──
   const startDate = nextMondayStr(today)
   async function addAthlete(a) {
     const { error: e } = await supabase.from('athletes').update({ active_program_id: id, program_started_on: startDate }).eq('id', a.id)
-    if (e) { setToast(e.message); return }
-    setToast(`${a.full_name} added, starts ${fmtShort(startDate)}`)
+    if (e) { say(e.message); return }
+    say(`${a.full_name} added, starts ${fmtShort(startDate)}`)
     fetchAthletes()
   }
+  // Only takes the athlete off if they are still as shown here, so Undo always
+  // has their real start date to put back.
+  const removing = useRef(new Set())
   async function removeAthlete(a) {
-    const { error: e } = await supabase.from('athletes').update({ active_program_id: null, program_started_on: null }).eq('id', a.id)
-    if (e) { setToast(e.message); return }
-    setToast(`${a.full_name} removed from program`)
+    if (removing.current.has(a.id)) return
+    removing.current.add(a.id)
+    const start = a.program_started_on
+    const query = supabase.from('athletes').update({ active_program_id: null, program_started_on: null }).eq('id', a.id).eq('active_program_id', id)
+    const { data, error: e } = await (start ? query.eq('program_started_on', start) : query.is('program_started_on', null)).select('id')
+    if (e) say(`Couldn’t remove ${a.full_name}. Please try again.`)
+    else if (!data?.length) say(`${a.full_name}’s program changed since this page loaded, so nothing was removed.`)
+    else offerUndo({
+      message: `${a.full_name} removed from program`,
+      restored: `${a.full_name} is back on the program${start ? `, with the same start date (${fmtShort(start)})` : ''}`,
+      failed: `Couldn’t undo. ${a.full_name} is still off this program.`,
+      restore: () => restoreAthlete(a),
+    })
+    if (!e) await fetchAthletes()
+    removing.current.delete(a.id)
+  }
+  async function restoreAthlete(a) {
+    const { data, error: e } = await supabase.from('athletes').update({ active_program_id: id, program_started_on: a.program_started_on })
+      .eq('id', a.id).or(`active_program_id.is.null,active_program_id.eq.${id}`).select('id')
+    if (e) throw e
     fetchAthletes()
+    if (!data?.length) throw new CannotRestore(`${a.full_name} has been put on another program since, so nothing was changed.`)
   }
 
   // ── derived view data ──
@@ -584,11 +614,11 @@ function ProgramEditor({ id }) {
       {onProgram.map(a => {
         const w = athleteWeek(a, weeks, today)
         return (
-          <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 44 }}>
+          <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 52 }}>
             <Avatar name={a.full_name} size={28} />
-            <Link to={`/athletes/${a.id}`} style={{ flex: 1, fontSize: 13.5, fontWeight: 600 }}>{a.full_name}</Link>
-            <span style={{ fontSize: 12, color: 'var(--mu2)' }}>{w.week ? `Week ${w.week}` : `Starts ${fmtShort(w.startsOn).split(',')[0]}`}</span>
-            <button type="button" aria-label={`Remove ${a.full_name}`} onClick={() => removeAthlete(a)} style={{ width: 32, height: 32, background: 'none', border: 'none', color: 'var(--mu)', cursor: 'pointer' }}><Icon name="close" size={16} /></button>
+            <Link to={`/athletes/${a.id}`} style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontSize: 13.5, fontWeight: 600 }}>{a.full_name}</Link>
+            <span style={{ fontSize: 12, color: 'var(--mu2)', whiteSpace: 'nowrap' }}>{w.week ? `Week ${w.week}` : `Starts ${fmtShort(w.startsOn).split(',')[0]}`}</span>
+            <button type="button" aria-label={`Remove ${a.full_name}`} onClick={() => removeAthlete(a)} style={{ width: 44, height: 44, flexShrink: 0, display: 'grid', placeItems: 'center', background: 'none', border: 'none', color: 'var(--mu)', cursor: 'pointer' }}><Icon name="close" size={16} /></button>
           </div>
         )
       })}
@@ -671,10 +701,10 @@ function ProgramEditor({ id }) {
 
         {isMobile ? (
           <>
-            <div role="group" aria-label="Week" style={{ display: 'flex', gap: 8 }}>
+            <div role="group" aria-label="Week" className="week-strip" ref={weekStrip}>
               {Array.from({ length: weeks }, (_, w) => w + 1).map(w => (
                 <button key={w} type="button" aria-pressed={viewWeek === w} onClick={() => setViewWeek(w)}
-                  style={{ flex: 1, minHeight: 48, borderRadius: 12, border: `1px solid ${viewWeek === w ? 'var(--ac)' : 'var(--br2)'}`, background: viewWeek === w ? 'var(--ac)' : 'transparent', color: viewWeek === w ? 'var(--ac-ink)' : 'var(--tx)', fontSize: 14, fontWeight: 700, cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                  style={{ minHeight: 48, padding: 0, borderRadius: 12, border: `1px solid ${viewWeek === w ? 'var(--ac)' : 'var(--br2)'}`, background: viewWeek === w ? 'var(--ac)' : 'transparent', color: viewWeek === w ? 'var(--ac-ink)' : 'var(--tx)', fontSize: 14, fontWeight: 700, cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
                   W{w}{weekNow(w) && <small style={{ fontSize: 10, fontWeight: 500, color: viewWeek === w ? 'var(--ac-ink)' : 'var(--mu2)' }}>now</small>}
                 </button>
               ))}
@@ -787,7 +817,7 @@ function ProgramEditor({ id }) {
           onClose={() => setCopySource(null)} onApply={handleCopyWeeks} />
       )}
 
-      {toast && <UndoToast message={toast} onClose={() => setToast('')} />}
+      {toast}
       {unsavedGuard}
     </Layout>
   )

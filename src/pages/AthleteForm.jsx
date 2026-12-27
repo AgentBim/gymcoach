@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 import { coachNotes, loadCoachAthlete } from '../lib/athleteProfile'
 import { useAuth } from '../hooks/useAuth'
 import Layout from '../components/Layout'
+import UnsavedChanges from '../components/UnsavedChanges'
 
 const LEVELS = ['Level 1','Level 2','Level 3','Level 4','Level 5','Level 6','Level 7','Level 8','Level 9','Level 10','Elite']
 
@@ -19,6 +20,9 @@ export default function AthleteForm() {
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+
+  const [saved, setSaved] = useState(['', '', '', ''])
+  const dirty = [fullName, group, level, notes].some((value, i) => value !== saved[i])
 
   const [loadedId, setLoadedId] = useState(null)
   const [loading, setLoading] = useState(isEdit)
@@ -40,6 +44,7 @@ export default function AthleteForm() {
         setGroup(data.group_name || '')
         setLevel(data.level || '')
         setNotes(coachNotes(data))
+        setSaved([data.full_name, data.group_name || '', data.level || '', coachNotes(data)])
         setLoadedId(id)
       }
     }).catch(() => {
@@ -78,6 +83,7 @@ export default function AthleteForm() {
 
   return (
     <Layout>
+      <UnsavedChanges signOutOnly dirty={dirty} saving={saving} noun="athlete" />
       <div style={{ maxWidth: 500, margin: '0 auto', padding: '24px 16px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 24 }}>
           <button onClick={() => navigate('/athletes')} style={{ background: 'none', border: 'none', color: 'var(--mu)', fontSize: 20, cursor: 'pointer', padding: 0, lineHeight: 1 }}>←</button>

@@ -51,7 +51,8 @@ export default function Programs() {
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [assignFor, setAssignFor] = useState(null)
-  const [draft, setDraft] = useState(new Set())
+  const [choices, setChoices] = useState(new Map()) // athlete id -> on this program, only what the coach changed
+  const [assignError, setAssignError] = useState('')
   const [savingAssign, setSavingAssign] = useState(false)
   // Select mode + delete confirmation (bulk delete from the earlier build).
   const [selecting, setSelecting]     = useState(false)
@@ -90,21 +91,33 @@ export default function Programs() {
   // ── assign athletes (mockup "Assign" dialog) ──
   const startDate = nextMondayStr(todayLocal())
   function openAssign(p) {
-    const roster = allAthletes
-    setAssignFor({ ...p, roster })
-    setDraft(new Set(roster.filter(a => a.active_program_id === p.id).map(a => a.id)))
+    setAssignFor(p)
+    setChoices(new Map())
+    setAssignError('')
   }
+  const willHave = a => choices.get(a.id) ?? a.active_program_id === assignFor.id
   async function saveAssign() {
     setSavingAssign(true)
-    const changes = assignFor.roster
-      .filter(a => (a.active_program_id === assignFor.id) !== draft.has(a.id))
-      .map(a => ({ id: a.id, previous_program: a.active_program_id, previous_start: a.program_started_on, assigned: draft.has(a.id) }))
+    setAssignError('')
+    const total = allAthletes.filter(willHave).length
+    const changes = allAthletes
+      .filter(a => (a.active_program_id === assignFor.id) !== willHave(a))
+      .map(a => ({ id: a.id, previous_program: a.active_program_id, previous_start: a.program_started_on, assigned: willHave(a) }))
     const { error: err } = await supabase.rpc('assign_program_roster', {
       p_program_id: assignFor.id, p_start: startDate, p_changes: changes,
     })
+    if (err) {
+      // The save is refused if someone changed meanwhile, so show the latest
+      // list under the coach's own choices before they try again.
+      if (/assignment changed/i.test(err.message)) {
+        const loaded = await fetchPrograms()
+        setAssignError(loaded ? 'Someone’s program changed while this was open. Your choices are kept and the list is up to date. Check it, then save again.' : 'Someone’s program changed while this was open, and the latest list couldn’t load. Your choices are kept. Try again.')
+      } else setAssignError(`Couldn’t save, and your choices are kept. ${!err.message || /fetch|network/i.test(err.message) ? 'Check your connection, then try again.' : err.message}`)
+      setSavingAssign(false)
+      return
+    }
     setSavingAssign(false)
-    if (err) { setToast(err.message || 'Could not save'); setAssignFor(null); fetchPrograms(); return }
-    setToast(draft.size ? `Assigned to ${draft.size} athlete${draft.size === 1 ? '' : 's'}` : 'Nobody assigned')
+    setToast(total ? `Assigned to ${total} athlete${total === 1 ? '' : 's'}` : 'Nobody assigned')
     setAssignFor(null)
     fetchPrograms()
   }
@@ -259,12 +272,12 @@ export default function Programs() {
         <Dialog title={`Assign ${assignFor.name}`} subtitle={`New athletes start next Monday, ${fmtShort(startDate)}. People already on another program are moved over.`} onClose={() => setAssignFor(null)} busy={savingAssign}
           footer={<><Button onClick={() => setAssignFor(null)}>Cancel</Button><Button variant="primary" onClick={saveAssign} disabled={savingAssign}>{savingAssign ? 'Saving…' : 'Save'}</Button></>}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {assignFor.roster.length === 0 && <EmptyState>No athletes yet.</EmptyState>}
-            {assignFor.roster.map(a => {
+            {allAthletes.length === 0 && <EmptyState>No athletes yet.</EmptyState>}
+            {allAthletes.map(a => {
               const other = programOf(a.id)
-              const elsewhere = other && other.id !== assignFor.id && !draft.has(a.id)
+              const elsewhere = other && other.id !== assignFor.id && !willHave(a)
               return (
-                <CheckRow key={a.id} checked={draft.has(a.id)} onChange={() => setDraft(d => { const n = new Set(d); n.has(a.id) ? n.delete(a.id) : n.add(a.id); return n })}>
+                <CheckRow key={a.id} checked={willHave(a)} disabled={savingAssign} onChange={() => setChoices(c => new Map(c).set(a.id, !willHave(a)))}>
                   <Avatar name={a.full_name} size={28} />
                   <span style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>{a.full_name}</span>
                   {elsewhere && <Chip tone="neutral">On {other.name}</Chip>}
@@ -272,6 +285,7 @@ export default function Programs() {
               )
             })}
           </div>
+          {assignError && <p role="alert" style={{ fontSize: 12.5, lineHeight: 1.45, color: '#E2695A' }}>{assignError}</p>}
         </Dialog>
       )}
 
