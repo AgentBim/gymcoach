@@ -319,6 +319,20 @@ export function runPrescriptionSignature(items) {
     [rowId, exerciseId, group, sets, reps, duration, rest]))
 }
 
+/**
+ * Would saving `next` over `stored` give athletes a changed workout? Both are
+ * { main, prehab } rows as save_workout takes them.
+ *
+ * An athlete has to start over when runPrescriptionSignature changes. That
+ * covers each row's id, and save_workout gives every row a new id unless all
+ * of them match on exactly these values, so any difference restarts everyone.
+ */
+export function prescriptionWillChange(stored, next) {
+  const key = ({ main, prehab }) => [['main', main], ['prehab', prehab]].flatMap(([lane, rows]) => rows.map(r =>
+    JSON.stringify([lane, r.exercise_id, r.position, r.sets, r.reps ?? null, r.duration_seconds ?? null, r.rest_seconds]))).sort().join()
+  return key(stored) !== key(next)
+}
+
 export function runTotals(items, done) {
   const count = it => Math.max(0, Math.min(Number.isInteger(done[it.key]) ? done[it.key] : 0, it.sets))
   const sum = list => list.reduce((a, it) => a + count(it), 0)

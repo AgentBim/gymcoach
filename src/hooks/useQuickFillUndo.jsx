@@ -20,6 +20,8 @@ export function useQuickFillUndo({ offer, say, apply }) {
   const touch = () => { if (state.current) state.current.touched = true }
   const forget = () => { state.current = null; setAsking(false) }
   const offerUndo = message => offer({ message, onUndo: undo })
+  // Undo's ten seconds may have run out while a dialog was open or a save failed.
+  const offerAgain = message => { if (state.current) offerUndo(message) }
 
   function undo() {
     const s = state.current
@@ -56,5 +58,5 @@ export function useQuickFillUndo({ offer, say, apply }) {
         {state.current?.edited && ' You can also go back to your edited version, from just before the last Quick fill.'}</p>
     </Dialog>
   )
-  return { begin, touch, forget, offerUndo, dialog }
+  return { begin, touch, forget, offerUndo, offerAgain, dialog }
 }
