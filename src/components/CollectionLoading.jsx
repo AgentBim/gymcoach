@@ -3,7 +3,7 @@ import './CollectionLoading.css'
 
 export function CollectionStatus({ name, loading, refreshing, error, onRetry }) {
   return <div className="collection-status" role="status" aria-live="polite" aria-atomic="true">
-    {error ? <><span>Couldn’t load {name}. Check your connection and try again.</span><Button size="sm" onClick={onRetry}>Retry</Button></>
+    {error ? <><span>Couldn’t load {name}. Check your connection and try again.</span><Button size="sm" onClick={onRetry} style={{ minHeight: 44 }}>Retry</Button></>
       : loading ? `Loading ${name}…` : refreshing ? `Updating ${name}…` : null}
   </div>
 }

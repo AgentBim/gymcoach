@@ -43,6 +43,9 @@ function StatBox({ label, value }) {
   )
 }
 
+// No such athlete, or an id that isn't one: "not found" rather than Retry.
+const NOT_FOUND = new Set(['PGRST116', '22P02'])
+
 export default function AthleteHub() {
   const { id } = useParams()
   const { user } = useAuth()
@@ -53,6 +56,7 @@ export default function AthleteHub() {
   const streak = streakState.hasData ? streakState.streak : null
 
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(null)
   const [athlete, setAthlete] = useState(null)
   const [programs, setPrograms] = useState([])
   const [cells, setCells] = useState(new Map())
@@ -79,8 +83,8 @@ export default function AthleteHub() {
 
   const load = useCallback(async () => {
     if (!user) return
-    const { data: a } = await loadCoachAthlete(supabase, id, user.id)
-    if (!a) { setLoading(false); return }
+    const { data: a, error: athleteError } = await loadCoachAthlete(supabase, id, user.id)
+    if (!a) { setLoadError(NOT_FOUND.has(athleteError?.code) ? null : athleteError); setLoading(false); return }
     const [progRes, daysRes, ovRes, fbRes, asRes, woRes, msgRes] = await Promise.all([
       supabase.from('programs').select('id, name, duration_weeks').eq('coach_id', user.id).order('name'),
       a.active_program_id
@@ -94,6 +98,11 @@ export default function AthleteHub() {
       supabase.from('workouts').select('id, name').eq('coach_id', user.id).eq('program_generated', false).is('archived_at', null).order('name'),
       supabase.from('messages').select('id, sender, body, created_at, unsent_at').eq('athlete_id', id).eq('sender', 'coach').is('unsent_at', null).order('created_at'),
     ])
+    // One failed read would show as missed days or an empty log, so keep what
+    // was there and offer Retry.
+    const failed = [progRes, daysRes, ovRes, fbRes, asRes, woRes, msgRes].find(r => r.error)
+    setLoadError(failed?.error || null)
+    if (failed) { setLoading(false); return }
     const cellMap = new Map()
     const nm = {}
     ;(daysRes.data || []).forEach(d => {
@@ -256,6 +265,8 @@ export default function AthleteHub() {
   }
 
   if (loading) return <Layout><div style={{ padding: 40, color: 'var(--mu)' }}>Loading…</div></Layout>
+  const loadStatus = loadError && <CollectionStatus name="athlete" error={loadError} onRetry={() => { load(); streakState.refresh() }} />
+  if (!athlete && loadError) return <Layout><Page>{loadStatus}</Page></Layout>
   if (!athlete) return <Layout><div style={{ padding: 40, color: 'var(--mu)' }}>Athlete not found</div></Layout>
 
   const masked = athlete.email ? athlete.email.replace(/^(.).*(@.*)$/, '$1•••$2') : ''
@@ -494,6 +505,7 @@ export default function AthleteHub() {
     <Layout>
       <Page>
         <Link to="/athletes" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 13, color: 'var(--mu2)', alignSelf: 'flex-start' }}><Icon name="back" size={15} />Athletes</Link>
+        {loadStatus}
 
         <header style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
           <Avatar name={athlete.full_name} size={isMobile ? 52 : 60} />

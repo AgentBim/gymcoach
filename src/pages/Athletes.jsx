@@ -9,6 +9,7 @@ import { Avatar, Button, Card, Chip, DotLegend, EmptyState, Icon, Label, Page, P
 import AssignProgramDialog from '../components/AssignProgramDialog'
 import AssignWorkoutDialog from '../components/AssignWorkoutDialog'
 import ComposeDialog from '../components/ComposeDialog'
+import { CollectionStatus } from '../components/CollectionLoading'
 
 const COLS = '36px minmax(190px, 2fr) minmax(130px, 1.3fr) 76px 150px 100px 24px'
 
@@ -33,7 +34,7 @@ export default function Athletes() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const { loading, rows, programs, reload, error: loadError, hasData } = useRoster(user?.id)
+  const { loading, hasData, error, rows, programs, reload } = useRoster(user?.id)
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [sel, setSel] = useState(() => new Set())
@@ -49,7 +50,7 @@ export default function Athletes() {
     if (filter.startsWith('g:')) return r.athlete.group_name === filter.slice(2)
     return true
   }
-  const countFor = f => rows.filter(r => (f === 'all' ? true : f === 'attn' ? r.needsAttention : f === 'noprog' ? r.noProgram : r.athlete.group_name === f.slice(2))).length
+  const countFor = f => !hasData ? null : rows.filter(r => (f === 'all' ? true : f === 'attn' ? r.needsAttention : f === 'noprog' ? r.noProgram : r.athlete.group_name === f.slice(2))).length
   const shown = rows.filter(match)
   const selected = rows.filter(r => sel.has(r.athlete.id))
   const allOn = shown.length > 0 && shown.every(r => sel.has(r.athlete.id))
@@ -69,7 +70,7 @@ export default function Athletes() {
   return (
     <Layout>
       <Page>
-        <PageHeader eyebrow={`${rows.length} athlete${rows.length === 1 ? '' : 's'}`} title="Athletes">
+        <PageHeader eyebrow={hasData ? `${rows.length} athlete${rows.length === 1 ? '' : 's'}` : null} title="Athletes">
           <SearchBox value={query} onChange={setQuery} placeholder="Search athletes" label="Search athletes" style={{ width: isMobile ? '100%' : 240 }} />
           <Button variant="primary" icon="plus" onClick={() => navigate('/athletes/new')}>Add athlete</Button>
         </PageHeader>
@@ -81,8 +82,8 @@ export default function Athletes() {
           {groups.map(g => <Pill key={g} on={filter === 'g:' + g} count={countFor('g:' + g)} onClick={() => setFilter('g:' + g)}>{g}</Pill>)}
         </PillRow>
 
-        {loadError && <p role="alert">Could not load the roster. <Button onClick={reload}>Retry</Button></p>}
-        {loading ? <div style={{ color: 'var(--mu)', padding: 24 }}>Loading…</div> : (
+        {(loading || error) && <CollectionStatus name="athlete roster" loading={loading} error={error} onRetry={reload} />}
+        {hasData && (
           <Card style={{ overflow: 'hidden' }}>
             {!isMobile && (
               <div style={{ display: 'grid', gridTemplateColumns: COLS, gap: 12, padding: '10px 16px', alignItems: 'center' }}>
@@ -92,7 +93,7 @@ export default function Athletes() {
                 <Label>Last trained</Label><span />
               </div>
             )}
-            {shown.length === 0 && <EmptyState>{rows.length === 0 ? 'No athletes yet. Add your first one.' : 'No athletes match.'}</EmptyState>}
+            {shown.length === 0 && !(error && rows.length === 0) && <EmptyState>{rows.length === 0 ? 'No athletes yet. Add your first one.' : 'No athletes match.'}</EmptyState>}
             {shown.map(r => {
               const a = r.athlete
               const on = sel.has(a.id)

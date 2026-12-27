@@ -124,18 +124,25 @@ function FeedbackForm({ exercises, onSubmit }) {
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
   const [done, setDone] = useState(false)
+  const [error, setError] = useState('')
 
   async function submit() {
     setSaving(true)
-    await onSubmit({
-      emoji_rating: emoji,
-      rpe,
-      notes: notes.trim() || null,
-      exercises_completed: exercises.length,
-      exercises_total: exercises.length,
-    })
-    setSaving(false)
-    setDone(true)
+    setError('')
+    try {
+      await onSubmit({
+        emoji_rating: emoji,
+        rpe,
+        notes: notes.trim() || null,
+        exercises_completed: exercises.length,
+        exercises_total: exercises.length,
+      })
+      setDone(true)
+    } catch {
+      setError('Couldn’t send feedback. Your answers are still here, so please try again. If it keeps failing, ask your coach for a new link.')
+    } finally {
+      setSaving(false)
+    }
   }
 
   if (done) return (
@@ -191,6 +198,7 @@ function FeedbackForm({ exercises, onSubmit }) {
         />
       </div>
 
+      {error && <p role="alert" style={{ color: '#E2695A', fontSize: 13, lineHeight: 1.5, marginBottom: 12 }}>{error}</p>}
       <button onClick={submit} disabled={saving || (!emoji && !rpe)}
         style={{ width: '100%', padding: 14, background: emoji || rpe ? 'var(--ac)' : 'var(--br)', color: emoji || rpe ? 'var(--ac-ink)' : 'var(--mu)', border: 'none', borderRadius: 12, fontSize: 14, fontWeight: 700, cursor: emoji || rpe ? 'pointer' : 'default', opacity: saving ? 0.7 : 1 }}>
         {saving ? 'Sending...' : 'Send feedback to coach'}
