@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { fillPreview, pickPrehab, prehabShortfall, previewWorkoutExercises, randomPick, rerollRows, toPreviewRow } from '../workoutGenerator'
+import { fillPreview, pickPrehab, prehabShortfall, previewWorkoutExercises, randomPick, removeRows, rerollRows,
+ toPreviewRow } from '../workoutGenerator'
 
 const row = (id, muscle_group, category = 'strength') => ({ id, muscle_group, category })
 const pool = [
@@ -48,7 +49,7 @@ describe('re-rolling a preview', () => {
     const pool = [...legs, legs[4], ...core, ...many('Back', 9), ...warm]
     const existingIds = new Set(['Legs0', 'Legs1', 'Core0'])
     for (let i = 0; i < 100; i++) {
-      const rows = [legs[2], legs[3], core[1], warm[0]].map(toPreviewRow)
+      const rows = [legs[2], legs[3], core[1], warm[0]].map(ex => toPreviewRow(ex))
       const next = rerollRows({ rows, keys: new Set(rows.map(r => r.key)), pool, bodyParts: ['Legs', 'Core'], existingIds })
       expect(next.rows.map(r => r.key)).toEqual(rows.map(r => r.key))
       expect(next.rows.map(r => [r.kind, r.ex.muscle_group])).toEqual(rows.map(r => [r.kind, r.ex.muscle_group]))
@@ -62,19 +63,27 @@ describe('re-rolling a preview', () => {
   it('gives rows with one possible body part first choice', () => {
     const pool = [...many('Legs', 1), ...many('Core', 2), ...many('Back', 1)]
     for (let i = 0; i < 30; i++) {
-      const rows = [pool[0], pool[1]].map(toPreviewRow)
+      const rows = [pool[0], pool[1]].map(ex => toPreviewRow(ex))
       expect(ids(rerollRows({ rows, keys: new Set(rows.map(r => r.key)), pool, bodyParts: ['Core', 'Back'] }).rows)).toEqual(['Back0', 'Core1'])
     }
   })
-  it('fills only the gap and never drops a ticked exercise', () => {
-    const legs = many('Legs', 8), rows = legs.slice(0, 5).map(toPreviewRow)
-    rows[1].on = false
+  it('fills only the gap, and never takes a row out or changes the selection', () => {
+    const legs = many('Legs', 8), rows = legs.slice(0, 5).map(ex => toPreviewRow(ex))
+    rows[1].selected = true
     const base = { rows, pool: legs, bodyParts: ['Legs'], includePrehab: false }
-    expect(ids(fillPreview({ ...base, count: 2 }).rows)).toEqual(['Legs0', 'Legs2', 'Legs3', 'Legs4'])
-    expect(ids(fillPreview({ ...base, count: 5 }).rows)).toEqual(ids(rows))
+    for (const count of [2, 5]) expect(fillPreview({ ...base, count }).rows).toEqual(rows)
     const more = fillPreview({ ...base, count: 10 })
-    expect(ids(more.rows).slice(0, 5)).toEqual(ids(rows))
-    expect(more).toMatchObject({ main: 3, prehab: 0, removed: 0 })
+    expect(more.rows.slice(0, 5)).toEqual(rows)
+    expect(more.rows.map(r => r.fresh)).toEqual([false, false, false, false, false, true, true, true])
+    expect(more).toMatchObject({ main: 3, prehab: 0 })
+  })
+  it('brings a removed exercise back only when nothing else is left', () => {
+    const legs = many('Legs', 4), rows = legs.slice(0, 2).map(ex => toPreviewRow(ex)), dropped = new Map()
+    const left = removeRows({ rows, keys: new Set([rows[0].key]), dropped })
+    expect(ids(left)).toEqual(['Legs1'])
+    const next = fillPreview({ rows: left, pool: legs, bodyParts: ['Legs'], count: 4, dropped })
+    expect(ids(next.rows).slice(1, 3).sort()).toEqual(['Legs2', 'Legs3'])
+    expect(ids(next.rows)[3]).toBe('Legs0')
   })
 })
 

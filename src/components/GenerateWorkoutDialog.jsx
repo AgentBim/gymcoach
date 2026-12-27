@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { MUSCLE_GROUPS } from '../lib/programGenerator'
-import { fillPreview, pickPrehab, prehabShortfall, previewWorkoutExercises, rerollRows, toPreviewRow, WORKOUT_GENERATOR_COUNTS } from '../lib/workoutGenerator'
+import { fillPreview, pickPrehab, PREHAB_COUNT, prehabShortfall, previewWorkoutExercises, removeRows, rerollRows, toPreviewRow, WORKOUT_GENERATOR_COUNTS } from '../lib/workoutGenerator'
 import IncludePrehab from './IncludePrehab'
-import { Button, Dialog } from './ui'
+import { Button, Chip, Dialog } from './ui'
 
 // Set the whole border: clearing borderColor alone would leave it black.
 const choice = active => ({ minHeight: 44, ...(active && { color: 'var(--ac)', border: '1px solid var(--ac)', background: 'rgba(199,228,92,.12)' }) })
 
 const partHeading = { fontSize: 13, fontWeight: 700, margin: '12px 0 6px' }
 const hint = { fontSize: 13, color: 'var(--mu2)', margin: '0 0 8px' }
-const footerButton = { flex: '1 0 120px', minHeight: 44, padding: '0 8px' }
+const footerRow = { display: 'flex', alignItems: 'center', gap: 8 }
 
 const exercises = n => n + ' exercise' + (n === 1 ? '' : 's')
 const isPrehab = row => row.kind === 'prehab'
@@ -17,53 +17,73 @@ const sameParts = (a, b) => a.length === b.length && a.every(part => b.includes(
 // Holding Enter would otherwise press the button again and again.
 const pressOnce = e => { if (e.repeat && e.key === 'Enter') e.preventDefault() }
 
-// Once there is a preview, nothing in it goes away unless the coach asks:
-// changing the options only adds what is missing, or drops unticked extras.
-export default function GenerateWorkoutDialog({ pool, existingIds, onClose, onAdd }) {
+function addLabel(main, prehab) {
+  const all = main + prehab > 1 ? 'Add all ' : 'Add '
+  if (!main && !prehab) return 'Add to workout'
+  return all + (prehab ? (main ? main + ' + ' : '') + prehab + ' prehab' : main + ' to workout')
+}
+
+// Everything in the preview gets added. Ticking rows only selects them, to
+// re-roll or remove. Changing the options never takes anything out of the list.
+export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingIds }) {
   const [bodyParts, setBodyParts] = useState([])
   const [count, setCount] = useState(6)
   const [includePrehab, setIncludePrehab] = useState(false)
   // Null until the first preview. Prehab rows stay here while prehab is off.
   const [rows, setRows] = useState(null)
+  // How many prehab exercises to aim for: fewer once the coach removes some.
+  const [prehabCount, setPrehabCount] = useState(PREHAB_COUNT)
   // The body parts the list was last picked from.
   const [rolledParts, setRolledParts] = useState([])
   const [news, setNews] = useState({ text: '', turn: 0 })
-  // Exercises swapped away, by id, in the order they went.
+  // What the last re-roll or remove changed, for its Undo.
+  const [before, setBefore] = useState(null)
+  // Exercises swapped away or removed, by id, in the order they went.
   const dropped = useRef(new Map())
-  const keptAt = useRef(-Infinity)
+  const changedAt = useRef(-Infinity)
   const previewArea = useRef(null)
 
   const fullBody = bodyParts.length === MUSCLE_GROUPS.length
   const main = (rows || []).filter(row => !isPrehab(row))
   const prehab = includePrehab ? (rows || []).filter(isPrehab) : []
   const shown = [...main, ...prehab]
-  const ticked = row => row.on && !existingIds.has(row.ex.id)
-  const picks = main.filter(ticked).map(row => row.ex)
-  const prehabPicks = prehab.filter(ticked).map(row => row.ex)
-  const unticked = shown.filter(row => !ticked(row))
-  const targets = unticked.length ? unticked : shown
-  const partsChanged = !sameParts(bodyParts, rolledParts)
+  const selected = shown.filter(row => row.selected)
+  const over = main.length - count
+  // Removing can leave a count too small to start a new preview from.
+  const usualCount = WORKOUT_GENERATOR_COUNTS.includes(count) ? count : 6
 
   const say = text => setNews(previous => ({ text, turn: previous.turn + 1 }))
   const hasPreview = !!rows
   // The list starts below the choices, out of sight on a phone.
   useEffect(() => { if (hasPreview) previewArea.current?.scrollIntoView?.({ block: 'start' }) }, [hasPreview])
 
+  // Pressing Re-roll 2 or Remove 2 clears the selection, so the next press would
+  // mean the whole list. Ignore quick extra presses, each one restarting the wait.
+  function tooSoon() {
+    const now = performance.now(), soon = now - changedAt.current < 800
+    changedAt.current = now
+    return soon
+  }
+
   function generate() {
-    const { picks: found } = previewWorkoutExercises({ pool, bodyParts, count, existingIds })
+    if (tooSoon()) return
+    const { picks } = previewWorkoutExercises({ pool, bodyParts, count, existingIds })
     const warmups = includePrehab ? pickPrehab({ pool, bodyParts, existingIds }) : []
-    setRows([...found, ...warmups].map(toPreviewRow))
-    setRolledParts(bodyParts)
-    say(found.length || warmups.length ? 'Found ' + exercises(found.length) + (warmups.length ? ' and ' + warmups.length + ' prehab.' : '.') : 'No matching exercises found.')
+    setRows([...picks, ...warmups].map(ex => toPreviewRow(ex)))
+    setPrehabCount(PREHAB_COUNT); setRolledParts(bodyParts); setBefore(null)
+    say(picks.length || warmups.length ? 'Found ' + exercises(picks.length) + (warmups.length ? ' and ' + warmups.length + ' prehab.' : '.') : 'No matching exercises found.')
   }
 
   // Applies changed options to the list, then says what happened to it.
   function update(options, unchanged) {
+    setBefore(null)
     if (!rows) return
-    const next = fillPreview({ rows, pool, bodyParts, count, includePrehab, existingIds, dropped: dropped.current, ...options })
+    // With nothing listed there is nothing to keep, so start afresh.
+    if (!shown.length) { setRows(null); say(''); return }
+    const next = fillPreview({ rows, pool, bodyParts, count, includePrehab, prehabCount, existingIds, dropped: dropped.current, ...options })
     setRows(next.rows)
     const added = [next.main && exercises(next.main), next.prehab && next.prehab + ' prehab'].filter(Boolean).join(' and ')
-    say(added ? 'Added ' + added + '. The rest of your list is unchanged.' : next.removed ? 'Removed ' + next.removed + ' unticked.' : unchanged)
+    say(added ? 'Added ' + added + '. The rest of your list is unchanged.' : unchanged)
   }
   function changeParts(parts) {
     setBodyParts(parts)
@@ -71,82 +91,106 @@ export default function GenerateWorkoutDialog({ pool, existingIds, onClose, onAd
   }
   function changeCount(n) {
     setCount(n)
-    update({ count: n }, main.length > n ? 'Ticked exercises stay. Untick any you don’t want.' : main.length === n ? 'Your list is unchanged.'
+    update({ count: n }, main.length > n ? 'Nothing was removed. You have ' + (main.length - n) + ' more than ' + n + '.' : main.length === n ? 'Your list is unchanged.'
       : bodyParts.length ? 'No more matching exercises to add.' : 'Choose a body part to add more.')
-
   }
   function changePrehab(on) {
     setIncludePrehab(on)
-    if (on) update({ includePrehab: on }, rows?.some(isPrehab) ? 'Your prehab picks are back.' : 'No prehab to add.')
-    else if (rows?.some(isPrehab)) say('Prehab left out. Include it again to get the same picks back.')
+    if (on) return update({ includePrehab: on }, rows?.some(isPrehab) ? 'Your prehab picks are back.' : 'No prehab to add.')
+    setBefore(null)
+    if (!rows?.some(isPrehab)) return
+    if (!main.length) { setRows(null); setCount(usualCount); say(''); return }
+    setRows(rows.map(row => isPrehab(row) ? { ...row, selected: false, fresh: false } : row))
+    say('Prehab left out. Include it again to get the same picks back.')
   }
 
   function toggle(key) {
-    setRows(rows.map(row => row.key === key ? { ...row, on: !row.on } : row))
+    setRows(rows.map(row => row.key === key ? { ...row, selected: !row.selected } : row))
   }
-  function reroll(chosen, matchPart) {
-    const next = rerollRows({ rows, keys: new Set(chosen.map(row => row.key)), pool, bodyParts, matchPart, existingIds, dropped: dropped.current })
-    setRows(next.rows)
-    return next
-  }
-  function rerollOne(row) {
-    const { rows: next, swapped } = reroll([row], true)
-    const now = next.find(other => other.key === row.key)
-    say(swapped ? 'Swapped ' + row.ex.name + ' for ' + now.ex.name + '.' : row.ex.name + ' stays. ' + now.note)
-  }
-  function rerollMany() {
-    // Re-rolling the unticked ones ticks everything, so this same button now
-    // re-rolls all. A double tap must not throw away what was just kept.
-    if (!unticked.length && performance.now() - keptAt.current < 800) return
-    if (unticked.length) keptAt.current = performance.now()
+  function reroll() {
+    if (tooSoon() && !selected.length) return
+    const targets = selected.length ? selected : shown
     // New body parts would never appear if each swap matched the old ones.
-    const { swapped } = reroll(targets, !partsChanged)
-    const stuck = targets.length - swapped
-    setRolledParts(bodyParts)
-    say(!swapped ? 'No other matching exercises are left, so your list is unchanged.'
+    const { rows: next, swapped } = rerollRows({ rows, keys: new Set(targets.map(row => row.key)), pool, bodyParts, matchPart: sameParts(bodyParts, rolledParts), existingIds, dropped: dropped.current })
+    const stuck = targets.length - swapped, stayed = shown.length - targets.length
+    setBefore(swapped ? { rows, count, prehabCount, includePrehab, rolledParts } : null)
+    setRows(next); setRolledParts(bodyParts)
+    say(!swapped ? 'Nothing else matches, so your list is unchanged.'
       : stuck ? 'Re-rolled ' + swapped + ' of ' + targets.length + '. Nothing else matches for the other ' + (stuck === 1 ? 'one, so it stays.' : stuck + ', so they stay.')
-        : 'Re-rolled ' + exercises(swapped) + '.' + (shown.length > swapped ? ' The other ' + (shown.length - swapped) + ' stayed.' : ''))
+        : 'Re-rolled ' + exercises(swapped) + '.' + (stayed ? ' The other ' + stayed + ' stayed.' : ''))
+  }
+  function remove() {
+    if (!selected.length) return
+    tooSoon()
+    const gone = selected.filter(row => !isPrehab(row)).length, prehabLeft = prehab.length - (selected.length - gone)
+    const empty = selected.length === shown.length
+    setBefore({ rows, count, prehabCount, includePrehab, rolledParts })
+    setRows(removeRows({ rows, keys: new Set(selected.map(row => row.key)), dropped: dropped.current }))
+    if (empty) { setCount(usualCount); say('Removed everything.') }
+    else {
+      // The count follows, so what was removed isn't filled in again later.
+      if (gone) setCount(Math.min(count, main.length - gone))
+      if (gone < selected.length) {
+        setPrehabCount(prehabLeft || PREHAB_COUNT)
+        if (!prehabLeft) setIncludePrehab(false)
+      }
+      say('Removed ' + exercises(selected.length) + '.')
+    }
+    // Remove and its row of buttons go away with the last exercise.
+    if (empty) previewArea.current?.focus({ preventScroll: true })
+  }
+  function undo() {
+    setRows(before.rows); setCount(before.count); setPrehabCount(before.prehabCount)
+    setIncludePrehab(before.includePrehab); setRolledParts(before.rolledParts); setBefore(null)
+    tooSoon()
+    say('Your list is back as it was.')
+    // Undo's own button goes away.
+    previewArea.current?.focus({ preventScroll: true })
   }
 
-  const pickRow = row => {
-    const { key, ex, note } = row
-    const inWorkout = existingIds.has(ex.id)
-    return (
-      <div key={key} style={{ borderTop: '1px solid var(--br)', padding: '4px 0' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 44, flex: 1, minWidth: 0 }}>
-            <input type="checkbox" checked={ticked(row)} disabled={inWorkout} onChange={() => toggle(key)}
-              style={{ width: 18, height: 18, accentColor: 'var(--ac)', flexShrink: 0 }} />
-            <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-              <strong style={{ display: 'block', fontSize: 13 }}>{ex.name}</strong>
-              <span style={{ color: 'var(--mu2)', fontSize: 12 }}>
-                {ex.muscle_group}{inWorkout ? ' · Already in workout' : bodyParts.length && !bodyParts.includes(ex.muscle_group) ? ' · No longer a chosen body part' : ''}
-              </span>
-            </span>
-          </label>
-          <Button aria-label={'Re-roll ' + ex.name} aria-describedby={note ? key + '-note' : undefined} disabled={!bodyParts.length}
-            onKeyDown={pressOnce} onClick={() => rerollOne(row)} style={{ minWidth: 44, minHeight: 44, padding: '0 12px', flexShrink: 0 }}>Re-roll</Button>
-        </div>
-        {note && <p id={key + '-note'} style={{ fontSize: 12, color: '#E7A23E', margin: '0 0 6px 28px' }}>{note}</p>}
-      </div>
-    )
-  }
+  const pickRow = ({ key, ex, note, fresh, selected: on }) => (
+    <label key={key} className="pick-row" data-selected={on || undefined}>
+      <input type="checkbox" checked={on} onChange={() => toggle(key)} />
+      <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+        <strong style={{ display: 'block', fontSize: 13 }}>{ex.name}</strong>
+        <span style={{ display: 'block', color: 'var(--mu2)', fontSize: 12 }}>
+          {ex.muscle_group}{bodyParts.length && !bodyParts.includes(ex.muscle_group) ? ' · No longer a chosen body part' : ''}
+        </span>
+        {note && <span style={{ display: 'block', fontSize: 12, color: '#E7A23E' }}>{note}</span>}
+      </span>
+      {fresh && <Chip tone="accent">New</Chip>}
+    </label>
+  )
 
-  const summary = !bodyParts.length ? 'Choose a body part to re-roll. Your list stays as it is.'
-    : main.length < count ? 'Only ' + main.length + ' of ' + count + ' requested exercises match and are not already in the workout. ' + (fullBody ? 'Reduce the count, or add exercises to your library.' : 'Choose more body parts or reduce the count.')
-      : main.length > count ? 'You have ' + main.length + ' here, more than the ' + count + ' you chose. Untick any you don’t want.'
-        : 'Ticked exercises get added. Re-roll one, or untick several and re-roll them together.'
+  const summary = !shown.length && before ? 'Your list is empty. Undo brings it back, or preview new exercises.'
+    : !bodyParts.length ? 'Choose a body part to re-roll. Your list stays as it is.'
+      : over < 0 ? 'Only ' + main.length + ' of ' + count + ' requested exercises match and are not already in the workout. ' + (fullBody ? 'Reduce the count, or add exercises to your library.' : 'Choose more body parts or reduce the count.')
+        : over > 0 ? 'You have ' + main.length + ' here, more than the ' + count + ' you chose. All of them get added unless you select ' + over + ' and remove ' + (over === 1 ? 'it.' : 'them.')
+          : 'Everything here gets added. Select any you want to re-roll or remove.'
+  const counts = WORKOUT_GENERATOR_COUNTS.includes(count) ? WORKOUT_GENERATOR_COUNTS : [count, ...WORKOUT_GENERATOR_COUNTS]
 
   return (
     <Dialog title="Generate by body part" subtitle="Pick exercises from your library. Nothing is saved here." onClose={onClose} pinFooter
-      footer={<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', width: '100%' }}>
-        {/* The space makes a repeated message count as new, so it is read out again. */}
-        <p role="status" style={{ flexBasis: '100%', margin: 0, fontSize: 13, overflowWrap: 'anywhere' }}>{news.text}{news.text && news.turn % 2 ? '\u00a0' : ''}</p>
-        <Button onKeyDown={pressOnce} onClick={shown.length ? rerollMany : generate} disabled={!bodyParts.length} style={footerButton}>
-          {!shown.length ? 'Preview exercises' : unticked.length ? 'Re-roll ' + unticked.length + ' unticked' : 'Re-roll all ' + shown.length}
-        </Button>
-        <Button variant="primary" disabled={!picks.length && !prehabPicks.length} onClick={() => onAdd(picks, prehabPicks)} style={footerButton}>
-          {prehabPicks.length ? 'Add ' + (picks.length ? picks.length + ' + ' : '') + prehabPicks.length + ' prehab' : picks.length ? 'Add ' + picks.length + ' to workout' : 'Add to workout'}
+      footer={<div style={{ display: 'grid', gap: 8, width: '100%' }}>
+        <div style={{ ...footerRow, minHeight: before ? 44 : 0 }}>
+          {/* The space makes a repeated message count as new, so it is read out again. */}
+          <p role="status" style={{ flex: 1, minWidth: 0, margin: 0, fontSize: 13, overflowWrap: 'anywhere' }}>{news.text}{news.text && news.turn % 2 ? '\u00a0' : ''}</p>
+          {before && <Button onKeyDown={pressOnce} onClick={undo} style={{ minHeight: 44, minWidth: 44, border: 'none', color: 'var(--ac)' }}>Undo</Button>}
+        </div>
+        {/* These keep their places when the selection changes, so nothing moves under a finger. */}
+        <div style={footerRow}>
+          {shown.length > 0 && <p role="status" style={{ flex: 1, minWidth: 0, margin: 0, fontSize: 13, fontWeight: 700, lineHeight: 1.3 }}>{selected.length} of {shown.length} selected</p>}
+          {shown.length > 0 && <Button aria-disabled={!selected.length || undefined} onKeyDown={pressOnce} onClick={remove}
+            style={{ minHeight: 44, minWidth: 84, padding: '0 8px', ...(!selected.length && { opacity: 0.5, cursor: 'default' }) }}>
+            {selected.length ? 'Remove ' + selected.length : 'Remove'}
+          </Button>}
+          <Button key="roll" onKeyDown={pressOnce} onClick={shown.length ? reroll : generate} disabled={!bodyParts.length}
+            style={{ minHeight: 44, minWidth: 108, padding: '0 8px', ...(!shown.length && { flex: 1 }) }}>
+            {!shown.length ? 'Preview exercises' : selected.length ? 'Re-roll ' + selected.length : 'Re-roll all ' + shown.length}
+          </Button>
+        </div>
+        <Button variant="primary" disabled={!shown.length} onClick={() => onAdd(main.map(row => row.ex), prehab.map(row => row.ex))} style={{ minHeight: 44 }}>
+          {addLabel(main.length, prehab.length)}
         </Button>
       </div>}>
       <div style={{ display: 'grid', gap: 16 }}>
@@ -167,21 +211,21 @@ export default function GenerateWorkoutDialog({ pool, existingIds, onClose, onAd
           Exercises to add
           <select value={count} onChange={e => changeCount(Number(e.target.value))}
             style={{ width: '100%', minHeight: 44, background: 'var(--s2)', color: 'var(--tx)', border: '1px solid var(--br2)', borderRadius: 8, padding: '0 10px', font: 'inherit' }}>
-            {WORKOUT_GENERATOR_COUNTS.map(n => <option key={n} value={n}>{n}</option>)}
+            {counts.map(n => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
         <IncludePrehab checked={includePrehab} onChange={changePrehab}>
           Up to 2 warm-ups for these body parts, added to Prehab first. Any already there stay.
         </IncludePrehab>
         {rows && (
-          <section ref={previewArea} aria-label="Exercise preview" style={{ scrollMarginTop: 14 }}>
+          <section ref={previewArea} tabIndex={-1} aria-label="Exercise preview" style={{ scrollMarginTop: 14, outline: 'none' }}>
             <h3 style={{ fontSize: 14, marginBottom: 6 }}>Preview</h3>
             <p style={hint}>{summary}</p>
-            {includePrehab && <h4 style={partHeading}>Main workout</h4>}
+            {includePrehab && main.length > 0 && <h4 style={partHeading}>Main workout</h4>}
             {main.map(pickRow)}
-            {includePrehab && <>
+            {includePrehab && (shown.length > 0 || !before) && <>
               <h4 style={partHeading}>Prehab first</h4>
-              <p style={hint}>{prehabShortfall(prehab.length, pool) || 'Added to the Prehab first section. Any prehab already there stays.'}</p>
+              <p style={hint}>{(prehab.length < prehabCount && prehabShortfall(prehab.length, pool)) || 'Added to the Prehab first section. Any prehab already there stays.'}</p>
               {prehab.map(pickRow)}
             </>}
           </section>
