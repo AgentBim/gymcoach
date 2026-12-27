@@ -9,39 +9,47 @@ export default function AssignModal({ workout, onClose }) {
   const [selected, setSelected] = useState([])
   const [existing, setExisting] = useState([])
   const [saving, setSaving] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [done, setDone] = useState(false)
   const [copied, setCopied] = useState([])
   const [tokensByAthlete, setTokensByAthlete] = useState({})
 
-  useEffect(() => { fetchData() }, [])
-
-  async function fetchData() {
-    const [{ data: aths }, { data: assigns }] = await Promise.all([
-      supabase.from('athletes').select('*').eq('coach_id', user.id).order('group_name').order('full_name'),
-      supabase.from('workout_assignments').select('athlete_id').eq('workout_id', workout.id),
-    ])
-    setAthletes(aths || [])
-    setExisting((assigns || []).map(a => a.athlete_id))
-  }
+  useEffect(() => {
+    let active = true
+    Promise.all([
+      supabase.from('athletes').select('id, full_name, group_name, level').eq('coach_id', user.id).order('group_name').order('full_name'),
+      supabase.from('workout_assignments').select('athlete_id').eq('workout_id', workout.id).is('revoked_at', null).gt('expires_at', new Date().toISOString()),
+    ]).then(([roster, assignments]) => {
+      if (roster.error || assignments.error) throw new Error('Could not load assignments. Reopen the dialog to retry.')
+      if (!active) return
+      setAthletes(roster.data)
+      setExisting(assignments.data.map(a => a.athlete_id))
+    }).catch(failure => { if (active) setError(failure.message) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [user.id, workout.id])
 
   function toggleSelect(id) {
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
   }
 
   async function assign() {
-    if (selected.length === 0) return
+    if (selected.length === 0 || saving) return
     setSaving(true)
-    const rows = selected.map(athlete_id => ({
-      workout_id: workout.id, athlete_id, coach_id: user.id
-    }))
-    const { data } = await supabase.from('workout_assignments')
-      .upsert(rows, { onConflict: 'workout_id,athlete_id' })
-      .select('athlete_id, assignment_token')
-    const map = {}
-    ;(data || []).forEach(r => { map[r.athlete_id] = r.assignment_token })
-    setTokensByAthlete(map)
-    setSaving(false)
-    setDone(true)
+    setError('')
+    try {
+      const { data, error: failure } = await supabase.rpc('renew_workout_assignments', {
+        p_workout_id: workout.id, p_athlete_ids: selected,
+      })
+      if (failure || data?.length !== selected.length) throw new Error(failure?.message || 'No assignment confirmation')
+      setTokensByAthlete(Object.fromEntries(data.map(row => [row.athlete_id, row.assignment_token])))
+      setDone(true)
+    } catch (failure) {
+      setError(failure.message || 'Could not assign the workout. Try again.')
+    } finally {
+      setSaving(false)
+    }
   }
 
   // Each athlete gets their own assignment-scoped link — there's no single
@@ -81,7 +89,8 @@ export default function AssignModal({ workout, onClose }) {
 
         {/* Body */}
         <div style={{ flex: 1, overflowY: 'auto', padding: '12px 18px' }}>
-          {athletes.length === 0 ? (
+          {error && <p role="alert">{error}</p>}
+          {loading ? <p role="status">Loading assignments?</p> : athletes.length === 0 ? !error && (
             <div style={{ textAlign: 'center', padding: '30px 0', color: 'var(--mu)', fontSize: 13 }}>
               No athletes in your roster yet.<br />Add athletes first from the Roster page.
             </div>

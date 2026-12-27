@@ -92,6 +92,7 @@ export default function WorkoutBuilder() {
   const [pendingPick, setPendingPick] = useState(new Set())
 
   const [saving, setSaving] = useState(false)
+  const [loadedId, setLoadedId] = useState(null)
   const [error, setError] = useState('')
   const [showAIGenerator, setShowAIGenerator] = useState(false)
   const [isAiGenerated, setIsAiGenerated] = useState(false)
@@ -120,12 +121,18 @@ export default function WorkoutBuilder() {
   }
 
   async function fetchWorkout() {
-    const { data } = await supabase
+    const { data, error: failure } = await supabase
       .from('workouts')
       .select('*, workout_exercises(*, exercises(*)), workout_prehab(*, exercises(*))')
-      .eq('id', id).single()
+      .eq('id', id).eq('coach_id', user.id).single()
+    if (failure || !data || [...(data.workout_exercises || []), ...(data.workout_prehab || [])].some(row => !row.exercises)) {
+      setError('Could not load the workout. Reopen it to try again.')
+      return
+    }
     if (data) {
       setName(data.name)
+      setIsAiGenerated(data.is_ai_generated)
+      setLoadedId(data.id)
       const items = (data.workout_exercises || [])
         .sort((a, b) => a.position - b.position)
         .map(we => ({
@@ -286,40 +293,28 @@ export default function WorkoutBuilder() {
   }
 
   async function save() {
+    if (saving || (isEdit && loadedId !== id)) return
     if (!name.trim()) { setError('Workout name is required'); return }
-    if (selected.length === 0) { setError('Add at least one exercise'); return }
+    if (!selected.length) { setError('Add at least one exercise'); return }
     setSaving(true); setError('')
-    let workoutId = id
-    if (isEdit) {
-      await supabase.from('workouts').update({ name }).eq('id', id)
-      await supabase.from('workout_exercises').delete().eq('workout_id', id)
-      await supabase.from('workout_prehab').delete().eq('workout_id', id)
-    } else {
-      const { data: w, error: we } = await supabase.from('workouts').insert({ coach_id: user.id, name, is_ai_generated: isAiGenerated }).select().single()
-      if (we) { setError(we.message); setSaving(false); return }
-      workoutId = w.id
+    const shape = (items, defaultSets, defaultRest) => items.map((item, position) => ({
+      exercise_id: item.exercise.id, position, sets: Number(item.sets) || defaultSets,
+      reps: item.reps ? Number(item.reps) : null,
+      duration_seconds: item.duration_seconds ? Number(item.duration_seconds) : null,
+      rest_seconds: Number(item.rest_seconds) || defaultRest,
+    }))
+    try {
+      const { data, error: failure } = await supabase.rpc('save_workout', {
+        p_workout_id: id || null, p_name: name.trim(), p_is_ai_generated: isAiGenerated,
+        p_exercises: shape(selected, 3, 30), p_prehab: shape(prehab, 2, 20),
+      })
+      if (failure || !data) throw new Error(failure?.message || 'No save confirmation')
+      navigate('/dashboard')
+    } catch (failure) {
+      setError(failure.message || 'Could not save the workout. Try again.')
+    } finally {
+      setSaving(false)
     }
-    await supabase.from('workout_exercises').insert(
-      selected.map((s, i) => ({
-        workout_id: workoutId, exercise_id: s.exercise.id, position: i,
-        sets: Number(s.sets) || 3,
-        reps: s.reps ? Number(s.reps) : null,
-        duration_seconds: s.duration_seconds ? Number(s.duration_seconds) : null,
-        rest_seconds: Number(s.rest_seconds) || 30,
-      }))
-    )
-    if (prehab.length > 0) {
-      await supabase.from('workout_prehab').insert(
-        prehab.map((p, i) => ({
-          workout_id: workoutId, exercise_id: p.exercise.id, position: i,
-          sets: Number(p.sets) || 2,
-          reps: p.reps ? Number(p.reps) : null,
-          duration_seconds: p.duration_seconds ? Number(p.duration_seconds) : null,
-          rest_seconds: Number(p.rest_seconds) || 20,
-        }))
-      )
-    }
-    navigate('/dashboard')
   }
 
   const inp = (val, onChange, w = 44) => ({
@@ -783,7 +778,7 @@ export default function WorkoutBuilder() {
                 <button onClick={() => navigate('/dashboard')} style={{ flex: 1, background: 'transparent', border: '1px solid var(--br)', borderRadius: 10, color: 'var(--mu)', padding: 12, fontSize: 13, cursor: 'pointer' }}>
                   Cancel
                 </button>
-                <button onClick={save} disabled={saving} style={{ flex: 2, background: 'var(--ac)', color: 'var(--ac-ink)', border: 'none', borderRadius: 10, padding: 12, fontSize: 14, fontWeight: 700, opacity: saving ? 0.7 : 1, cursor: 'pointer' }}>
+                <button onClick={save} disabled={saving || (isEdit && loadedId !== id)} style={{ flex: 2, background: 'var(--ac)', color: 'var(--ac-ink)', border: 'none', borderRadius: 10, padding: 12, fontSize: 14, fontWeight: 700, opacity: saving ? 0.7 : 1, cursor: 'pointer' }}>
                   {saving ? 'Saving...' : isEdit ? 'Update' : 'Save workout'}
                 </button>
               </div>
@@ -919,7 +914,7 @@ export default function WorkoutBuilder() {
             {error && <span style={{ fontSize: 12, color: '#E2695A' }}>{error}</span>}
             <div style={{ flex: 1 }} />
             <button onClick={() => navigate('/dashboard')} style={{ background: 'transparent', border: '1px solid var(--br)', borderRadius: 'var(--r)', color: 'var(--mu)', padding: '9px 16px', fontSize: 13, cursor: 'pointer' }}>Cancel</button>
-            <button onClick={save} disabled={saving} style={{ background: 'var(--ac)', color: 'var(--ac-ink)', border: 'none', borderRadius: 'var(--r)', padding: '9px 20px', fontSize: 13, fontWeight: 700, opacity: saving ? 0.7 : 1, cursor: 'pointer' }}>
+            <button onClick={save} disabled={saving || (isEdit && loadedId !== id)} style={{ background: 'var(--ac)', color: 'var(--ac-ink)', border: 'none', borderRadius: 'var(--r)', padding: '9px 20px', fontSize: 13, fontWeight: 700, opacity: saving ? 0.7 : 1, cursor: 'pointer' }}>
               {saving ? 'Saving...' : isEdit ? 'Update workout' : 'Save workout'}
             </button>
           </div>

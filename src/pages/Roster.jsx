@@ -14,6 +14,7 @@ export default function Roster() {
   const isMobile = useIsMobile()
   const [athletes, setAthletes] = useState([])
   const [streaks, setStreaks]   = useState(new Map())
+  const [error, setError] = useState(null)
   const [loading, setLoading]   = useState(true)
   const [filterGroup, setFilterGroup] = useState('All')
   const [search, setSearch]           = useState('')
@@ -22,19 +23,24 @@ export default function Roster() {
 
   async function fetchAthletes() {
     if (!user) return
-    const { data } = await supabase
+    setError(null)
+    const { data, error: failure } = await supabase
       .from('athletes')
       .select('*, workout_assignments(id), programs:active_program_id(id, duration_weeks)')
       .eq('coach_id', user.id)
       .order('group_name').order('full_name')
+    if (failure) { setError(failure); setLoading(false); return }
     setAthletes(data || [])
     setLoading(false)
 
     if (data?.length) {
       const programsById = new Map()
       data.forEach(a => { if (a.programs) programsById.set(a.programs.id, a.programs) })
-      const result = await batchComputeStreaks(data, programsById)
-      setStreaks(result)
+      try {
+        setStreaks(await batchComputeStreaks(data, programsById))
+      } catch (failure) {
+        setError(failure)
+      }
     }
   }
 
@@ -111,6 +117,7 @@ export default function Roster() {
           </div>
         )}
 
+        {error && <p role="alert">Could not refresh the roster. <button onClick={fetchAthletes}>Retry</button></p>}
         {loading ? (
           <div style={{ color: 'var(--mu)', padding: 40, textAlign: 'center' }}>Loading…</div>
         ) : athletes.length === 0 ? (

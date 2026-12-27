@@ -7,7 +7,7 @@ import { todayLocal } from '../../lib/streaks'
 
 export default function AthleteToday() {
   const { athlete } = useAthleteAuth()
-  const { streak, loading: streakLoading, todayDue, todayWorkoutId, todayLogged, refresh } = useAthleteStreak(athlete?.id)
+  const { streak, loading: streakLoading, todayDue, todayWorkoutId, todayLogged, error: scheduleError, refresh } = useAthleteStreak(athlete?.id)
 
   const [assignedWorkouts, setAssignedWorkouts] = useState([])
   const [selectedWorkoutId, setSelectedWorkoutId] = useState(null)
@@ -22,16 +22,16 @@ export default function AthleteToday() {
   // Off-program (or on-program-but-no-specific-workout) days let the athlete
   // pick from whatever's been assigned to them directly.
   useEffect(() => {
-    if (streakLoading || todayWorkoutId || todayLogged) return
+    if (streakLoading || scheduleError || todayWorkoutId || todayLogged) return
     fetchAssignedWorkouts()
-  }, [streakLoading, todayWorkoutId, todayLogged, athlete?.id])
+  }, [streakLoading, scheduleError, todayWorkoutId, todayLogged, athlete?.id])
 
   async function fetchAssignedWorkouts() {
     if (!athlete) return
     const { data } = await supabase
       .from('workout_assignments')
       .select('workout_id, workouts(id, name)')
-      .eq('athlete_id', athlete.id)
+      .eq('athlete_id', athlete.id).is('revoked_at', null).gt('expires_at', new Date().toISOString())
     setAssignedWorkouts((data || []).map(a => a.workouts).filter(Boolean))
   }
 
@@ -63,6 +63,7 @@ export default function AthleteToday() {
     if (error) throw error
   }
 
+  if (scheduleError) return <p role="alert">Could not load your training. <button onClick={refresh}>Retry</button></p>
   if (streakLoading) return <div style={{ color: 'var(--mu)', textAlign: 'center', padding: 40 }}>Loading...</div>
 
   if (!todayDue) {

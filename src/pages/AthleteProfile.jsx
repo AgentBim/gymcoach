@@ -6,6 +6,7 @@ import { useIsMobile } from '../hooks/useIsMobile'
 import Layout from '../components/Layout'
 import { StreakFlame } from '../components/StreakFlame'
 import { useAthleteStreak } from '../hooks/useAthleteStreak'
+import { coachNotes } from '../lib/athleteProfile'
 import { todayLocal } from '../lib/streaks'
 import { MUSCLE_COLORS, levelColor, avatarColor, initials } from '../lib/theme'
 
@@ -29,16 +30,16 @@ export default function AthleteProfile() {
   const [inviteCopied, setInviteCopied]   = useState(false)
   const [resettingAccess, setResettingAccess] = useState(false)
 
-  const { streak, loading: streakLoading } = useAthleteStreak(id)
+  const { streak, loading: streakLoading, error: streakError } = useAthleteStreak(id)
 
   useEffect(() => { fetchData() }, [id])
 
   async function fetchData() {
     const [{ data: a }, { data: assigns }, { data: progs }] = await Promise.all([
-      supabase.from('athletes').select('*').eq('id', id).single(),
+      supabase.from('athletes').select('*, athlete_coach_notes(notes)').eq('id', id).single(),
       supabase.from('workout_assignments')
         .select('*, workouts(id, name, workout_exercises(exercises(muscle_group)))')
-        .eq('athlete_id', id)
+        .eq('athlete_id', id).is('revoked_at', null).gt('expires_at', new Date().toISOString())
         .order('assigned_at', { ascending: false }),
       supabase.from('programs').select('id, name, duration_weeks').eq('coach_id', user.id).order('name'),
     ])
@@ -64,14 +65,14 @@ export default function AthleteProfile() {
     const payload = programId
       ? { active_program_id: programId, program_started_on: athlete.program_started_on || todayLocal() }
       : { active_program_id: null, program_started_on: null }
-    const { data } = await supabase.from('athletes').update(payload).eq('id', id).select().single()
+    const { data } = await supabase.from('athletes').update(payload).eq('id', id).select('*, athlete_coach_notes(notes)').single()
     if (data) setAthlete(data)
     setSavingProgram(false)
   }
 
   async function setProgramStartedOn(dateStr) {
     setSavingProgram(true)
-    const { data } = await supabase.from('athletes').update({ program_started_on: dateStr }).eq('id', id).select().single()
+    const { data } = await supabase.from('athletes').update({ program_started_on: dateStr }).eq('id', id).select('*, athlete_coach_notes(notes)').single()
     if (data) setAthlete(data)
     setSavingProgram(false)
   }
@@ -81,7 +82,7 @@ export default function AthleteProfile() {
     const token = crypto.randomUUID()
     const { data } = await supabase.from('athletes')
       .update({ invite_token: token, invite_sent_at: new Date().toISOString() })
-      .eq('id', id).select().single()
+      .eq('id', id).select('*, athlete_coach_notes(notes)').single()
     if (data) setAthlete(data)
     setInvitingLink(false)
   }
@@ -90,7 +91,7 @@ export default function AthleteProfile() {
     if (!confirm(`Reset ${athlete.full_name}'s portal login? Their current login stops working and they'll need a fresh invite link — workout history, streak, and program assignment all stay intact.`)) return
     setResettingAccess(true)
     const { data, error } = await supabase.rpc('reset_athlete_portal_access', { p_athlete_id: id })
-    if (data) setAthlete(data)
+    if (data) setAthlete(previous => ({ ...previous, ...data }))
     if (error) console.error(error)
     setResettingAccess(false)
   }
@@ -146,10 +147,10 @@ export default function AthleteProfile() {
             </div>
             <div style={{ width: 1, background: 'var(--br)' }} />
             <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--ac)', lineHeight: 1, fontFamily: 'var(--font-head,sans-serif)' }}>{streakLoading ? '—' : streak}</div>
+              <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--ac)', lineHeight: 1, fontFamily: 'var(--font-head,sans-serif)' }}>{streakLoading || streakError ? '—' : streak}</div>
               <div style={{ fontSize: 10, color: 'var(--mu)', marginTop: 3 }}>Day streak</div>
             </div>
-            {athlete.notes && <><div style={{ width: 1, background: 'var(--br)' }} />
+            {coachNotes(athlete) && <><div style={{ width: 1, background: 'var(--br)' }} />
             <div style={{ textAlign: 'center' }}>
               <div style={{ fontSize: 20, lineHeight: 1 }}>📝</div>
               <div style={{ fontSize: 10, color: 'var(--mu)', marginTop: 3 }}>Notes</div>
@@ -159,10 +160,10 @@ export default function AthleteProfile() {
 
         <div style={{ padding: '16px 16px 0' }}>
           {/* ── NOTES ── */}
-          {athlete.notes && (
+          {coachNotes(athlete) && (
             <div style={{ background: 'var(--s1)', border: '1px solid var(--br)', borderRadius: 12, padding: '12px 14px', marginBottom: 16 }}>
               <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--mu)', textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 6 }}>Notes</div>
-              <div style={{ fontSize: 13, color: 'var(--tx)', lineHeight: 1.6 }}>{athlete.notes}</div>
+              <div style={{ fontSize: 13, color: 'var(--tx)', lineHeight: 1.6 }}>{coachNotes(athlete)}</div>
             </div>
           )}
 

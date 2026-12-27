@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
+import { coachNotes, loadCoachAthlete } from '../lib/athleteProfile'
 import Layout from '../components/Layout'
 
 const LEVELS = ['Level 1','Level 2','Level 3','Level 4','Level 5','Level 6','Level 7','Level 8','Level 9','Level 10','Elite']
@@ -19,29 +20,42 @@ export default function AthleteForm() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  useEffect(() => { if (isEdit) fetchAthlete() }, [id])
+  const [loadedId, setLoadedId] = useState(null)
+  const ready = !isEdit || loadedId === id
 
-  async function fetchAthlete() {
-    const { data } = await supabase.from('athletes').select('*').eq('id', id).single()
-    if (data) {
+  useEffect(() => {
+    if (!id || !user?.id) return
+    let active = true
+    setLoadedId(null)
+    setError('')
+    loadCoachAthlete(supabase, id, user.id).then(({ data, error: failure }) => {
+      if (failure || !data) throw new Error('Could not load this athlete. Reopen the profile to retry.')
+      if (!active) return
       setFullName(data.full_name)
       setGroup(data.group_name || '')
       setLevel(data.level || '')
-      setNotes(data.notes || '')
-    }
-  }
+      setNotes(coachNotes(data))
+      setLoadedId(data.id)
+    }).catch(failure => { if (active) setError(failure.message) })
+    return () => { active = false }
+  }, [id, user?.id])
 
   async function save() {
+    if (!ready || saving) return
     if (!fullName.trim()) { setError('Name is required'); return }
     setSaving(true)
     setError('')
-    const payload = { full_name: fullName.trim(), group_name: group.trim() || null, level: level || null, notes: notes.trim() || null, coach_id: user.id }
-    if (isEdit) {
-      await supabase.from('athletes').update(payload).eq('id', id)
-    } else {
-      await supabase.from('athletes').insert(payload)
+    try {
+      const { data, error: failure } = await supabase.rpc('save_coach_athlete_profile', {
+        p_athlete_id: id || null, p_full_name: fullName, p_group_name: group, p_level: level, p_notes: notes,
+      })
+      if (failure || !data) throw new Error(failure?.message || 'No save confirmation')
+      navigate('/roster')
+    } catch (failure) {
+      setError(failure.message || 'Could not save the athlete. Try again.')
+    } finally {
+      setSaving(false)
     }
-    navigate('/roster')
   }
 
   const inp = { background: 'var(--br)', border: '1px solid rgba(255,255,255,.07)', borderRadius: 8, color: 'var(--tx)', padding: '10px 12px', fontSize: 14, outline: 'none', width: '100%', fontFamily: 'var(--font-sans)' }
@@ -84,7 +98,7 @@ export default function AthleteForm() {
 
           <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
             <button onClick={() => navigate('/roster')} style={{ flex: 1, background: 'transparent', border: '1px solid var(--br)', borderRadius: 10, color: 'var(--mu)', padding: 12, fontSize: 13, cursor: 'pointer', minHeight: 46 }}>Cancel</button>
-            <button onClick={save} disabled={saving} style={{ flex: 2, background: 'var(--ac)', color: 'var(--ac-ink)', border: 'none', borderRadius: 10, padding: 12, fontSize: 14, fontWeight: 700, cursor: 'pointer', opacity: saving ? 0.7 : 1, minHeight: 46 }}>
+            <button onClick={save} disabled={saving || !ready} style={{ flex: 2, background: 'var(--ac)', color: 'var(--ac-ink)', border: 'none', borderRadius: 10, padding: 12, fontSize: 14, fontWeight: 700, cursor: 'pointer', opacity: saving ? 0.7 : 1, minHeight: 46 }}>
               {saving ? 'Saving...' : isEdit ? 'Update athlete' : 'Add to roster'}
             </button>
           </div>

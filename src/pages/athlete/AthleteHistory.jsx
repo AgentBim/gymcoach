@@ -16,7 +16,7 @@ function formatDate(dateStr) {
 
 export default function AthleteHistory() {
   const { athlete } = useAthleteAuth()
-  const { streak, loading: streakLoading } = useAthleteStreak(athlete?.id)
+  const { streak, loading: streakLoading, error: streakError } = useAthleteStreak(athlete?.id)
   const [logs, setLogs] = useState([])
   const [loading, setLoading] = useState(true)
 
@@ -41,7 +41,7 @@ export default function AthleteHistory() {
         {[
           { val: logs.length, lbl: 'Workouts', col: 'var(--ac)' },
           { val: avgRpe ?? '—', lbl: 'Avg RPE', col: '#6BA9DE' },
-          { val: streakLoading ? '—' : streak, lbl: 'Day streak', col: 'var(--ac)' },
+          { val: streakLoading || streakError ? '—' : streak, lbl: 'Day streak', col: 'var(--ac)' },
         ].map(({ val, lbl, col }) => (
           <div key={lbl} style={{ background: 'var(--s2)', border: '1px solid var(--br)', borderRadius: 12, padding: '12px 10px', textAlign: 'center' }}>
             <div style={{ fontSize: 20, fontWeight: 800, color: col, marginBottom: 2 }}>{val}</div>
