@@ -15,6 +15,8 @@ import RandomizeDialog from '../components/RandomizeDialog'
 import QuickFillButton from '../components/QuickFillButton'
 import { useUndoToast } from '../hooks/useUndoToast'
 import { useQuickFillUndo } from '../hooks/useQuickFillUndo'
+import { useSaveWarning } from '../hooks/useSaveWarning'
+import WorkoutReach, { useWorkoutReach } from '../components/WorkoutReach'
 import { MUSCLE_COLORS } from '../lib/theme'
 import { Button, Card, Chip, Dialog, EmptyState, Icon, Label, Pill, PillRow, SearchBox } from '../components/ui'
 
@@ -33,6 +35,13 @@ function toItem(ex) {
 }
 
 const toPrehabItem = ex => ({ ...toItem(ex), sets: ex.default_sets || 2, rest_seconds: ex.default_rest_seconds || 20 })
+
+// Rows as save_workout takes them.
+const toRows = list => list.map((s, i) => ({
+  exercise_id: s.exercise.id, position: i, sets: Number(s.sets) || 3,
+  reps: s.reps ? Number(s.reps) : null, duration_seconds: s.duration_seconds ? Number(s.duration_seconds) : null,
+  rest_seconds: Number(s.rest_seconds) || 0,
+}))
 
 function GroupChip({ g }) {
   const c = MUSCLE_COLORS[g] || { bg: 'var(--s2)', color: 'var(--mu2)' }
@@ -100,6 +109,9 @@ export default function WorkoutBuilder() {
   // The prehab rows the last Randomize added, so the next one can swap them
   // instead of piling up more. Saving makes them the coach's own.
   const randomPrehab = useRef([])
+  // The rows last known to be stored, and whether a save is on its way.
+  const storedRows = useRef({ main: [], prehab: [] })
+  const sending = useRef(false)
   const nameInput = useRef(null)
   const mainHeading = useRef(null)
   const saveBar = useRef(null)
@@ -159,6 +171,7 @@ export default function WorkoutBuilder() {
     setSourceProgram(data.source_program_id || null)
     setSelected(data.main)
     setPrehab(data.prehab)
+    storedRows.current = { main: data.workout_exercises || [], prehab: data.workout_prehab || [] }
     setSaved(true)
   }, [workoutLoad.hasData, workoutLoad.data])
   useEffect(() => {
@@ -238,26 +251,35 @@ export default function WorkoutBuilder() {
     fillUndo.offerUndo('Added ' + [added.length && countOf(added.length), addedPrehab.length && addedPrehab.length + ' prehab'].filter(Boolean).join(' and ') + '. Save the workout to keep your changes.')
   }
 
-  async function save(spot) {
-    if (saving) return
-    setSaveSpot(spot); setError('')
+  // Says what is missing, if anything, and reports whether the draft can be saved.
+  function canSave() {
     const missing = !name.trim() ? 'name' : !selected.length ? 'exercises' : null
     setNeeds(missing)
     if (missing === 'name') nameInput.current?.focus()
-    if (missing || !ready) return
+    return !missing && ready
+  }
+  function save(spot) {
+    if (sending.current || warning.checking || warning.asking) return
+    setSaveSpot(spot); setError('')
+    if (!canSave()) return
+    if (workoutId) warning.check()
+    else send()
+  }
+  async function send() {
+    if (sending.current || !canSave()) return
+    sending.current = true
     setSaving(true)
     const savingRevision = revision.current
-    const shape = (list) => list.map((s, i) => ({
-      exercise_id: s.exercise.id, position: i, sets: Number(s.sets) || 3,
-      reps: s.reps ? Number(s.reps) : null, duration_seconds: s.duration_seconds ? Number(s.duration_seconds) : null,
-      rest_seconds: Number(s.rest_seconds) || 0,
-    }))
+    const rows = { main: toRows(selected), prehab: toRows(prehab) }
+    const failed = message => { setError(message); fillUndo.offerAgain('Not saved. Your changes are still here.') }
     try {
       const { data, error: rpcError } = await supabase.rpc('save_workout', {
-        p_workout_id: workoutId, p_name: name.trim(), p_is_ai_generated: isAi, p_exercises: shape(selected), p_prehab: shape(prehab),
+        p_workout_id: workoutId, p_name: name.trim(), p_is_ai_generated: isAi, p_exercises: rows.main, p_prehab: rows.prehab,
       })
-      if (rpcError || !data) { setError('Could not save the workout. Your changes are still here. Please try again.'); return }
+      if (rpcError || !data) { failed('Could not save the workout. Your changes are still here. Please try again.'); return }
+      storedRows.current = rows
       setWorkoutId(data)
+      if (workoutId) reach.reload()
       const unchanged = savingRevision === revision.current
       setSaved(unchanged); setDirty(!unchanged)
       // What was saved is the new starting point; Undo can't reverse a save.
@@ -267,8 +289,18 @@ export default function WorkoutBuilder() {
         promotedId.current = data
         navigate(`/plan/workouts/${data}/edit`, { replace: true, state: { workoutCreationKey: location.key } })
       }
-    } catch { setError('Could not save the workout. Please try again.') } finally { setSaving(false) }
+    } catch { failed('Could not save the workout. Please try again.') } finally { sending.current = false; setSaving(false) }
   }
+  const reach = useWorkoutReach(workoutId, user.id)
+  const warning = useSaveWarning({
+    workoutId, coachId: user.id, onSave: send,
+    draft: () => ({ main: toRows(selected), prehab: toRows(prehab) }),
+    baseline: () => storedRows.current,
+    // The question may have outlasted Quick fill's Undo.
+    onKeep: () => fillUndo.offerAgain('Not saved. Your changes are still here.'),
+    hold: libOpen || showGenerator || showRandomize || !!fillUndo.dialog,
+  })
+  const busy = saving || warning.checking
 
   const backTo = sourceProgram ? `/plan/programs/${sourceProgram}` : '/plan/workouts'
   const backLabel = sourceProgram ? 'Program' : 'Workouts'
@@ -282,10 +314,11 @@ export default function WorkoutBuilder() {
     <p role="alert" style={{ flexBasis: '100%', margin: 0, fontSize: 13, fontWeight: 600, color: '#E2695A', textAlign: spot === 'top' ? 'right' : undefined }}>{saveProblem}</p>
   )
   const saveButton = (spot, style) => (
-    <Button variant="primary" onClick={() => save(spot)} disabled={saving || (!!incomingId && !exerciseLoad.hasData)} style={style}>{saving ? 'Saving…' : 'Save workout'}</Button>
+    <Button variant="primary" onClick={() => save(spot)} disabled={!!incomingId && !exerciseLoad.hasData}
+      aria-disabled={busy || undefined} style={busy ? { ...style, opacity: 0.5, cursor: 'default' } : style}>{saving ? 'Saving…' : warning.checking ? 'Checking…' : 'Save workout'}</Button>
   )
   const quickFill = centered => (
-    <QuickFillButton mainCount={selected.length} centered={centered} disabled={!exerciseLoad.hasData || saving}
+    <QuickFillButton mainCount={selected.length} centered={centered} disabled={!exerciseLoad.hasData || busy}
       onGenerate={() => setShowGenerator(true)} onRandomize={() => setShowRandomize(true)} />
   )
 
@@ -436,7 +469,7 @@ export default function WorkoutBuilder() {
 
   return (
     <Layout>
-      <UnsavedChanges dirty={dirty} saving={saving} allowNavigation={allowPromotion} />
+      <UnsavedChanges dirty={dirty} saving={busy} suspended={warning.asking} allowNavigation={allowPromotion} />
       <PlanTabs />
       <div style={{ padding: isMobile ? '14px 16px 120px' : '24px 36px 36px', display: 'flex', flexDirection: 'column', gap: isMobile ? 12 : 16 }}>
         <header style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -455,9 +488,11 @@ export default function WorkoutBuilder() {
 
         {isMobile && <div style={{ fontSize: 12.5, color: 'var(--mu2)' }}>{selected.length} exercises · {prehab.length} prehab · about {minutes} min</div>}
 
+        {workoutId && <WorkoutReach reach={reach} />}
+
         {saved && workoutId && dirty === false && (
           <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '10px 14px', borderRadius: 12, border: '1px solid rgba(79,184,138,.35)', background: 'rgba(79,184,138,.08)', fontSize: 13 }}>
-            <span style={{ flex: 1 }}>{sourceProgram ? 'Saved. This workout belongs to its program.' : 'Saved to your workouts. Assign it to athletes from the Workouts list or inside a program.'}</span>
+            <span style={{ flex: 1 }}>{sourceProgram ? 'Saved. This workout belongs to its program.' : reach.data?.reached.length ? 'Saved to your workouts.' : 'Saved to your workouts. Assign it to athletes from the Workouts list or inside a program.'}</span>
             <Link to={backTo} style={{ color: 'var(--ac)', fontWeight: 600 }}>Back to {sourceProgram ? 'program' : 'Workouts'}</Link>
           </div>
         )}
@@ -492,6 +527,7 @@ export default function WorkoutBuilder() {
       {showRandomize && <RandomizeDialog pool={allExercises} mainCount={selected.length} prehabIds={inPrehab}
         filledPrehab={new Set(prehab.filter(it => randomPrehab.current.includes(it)).map(it => it.exercise.id))} onClose={() => setShowRandomize(false)} onConfirm={randomize} />}
       {fillUndo.dialog}
+      {warning.dialog}
       {toast}
     </Layout>
   )

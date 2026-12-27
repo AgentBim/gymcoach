@@ -16,6 +16,7 @@ import { WorkoutBuilderRoute } from '../WorkoutBuilder'
 const strength = { id: 'bridge', name: 'Glute Bridge', category: 'strength', muscle_group: 'Legs', default_sets: 3, default_reps: 10, default_rest_seconds: 30 }
 const prehab = { ...strength, id: 'cat', name: 'Cat Cow', category: 'prehab' }
 let root, host, router, failExercises, exerciseRows, existing
+const withIds = rows => rows.map(row => ({ exercise_id: row.exercises.id, ...row }))
 const settle = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) }) }
 const button = name => [...document.querySelectorAll('button')].find(el => el.textContent === name || el.getAttribute('aria-label') === name)
 async function click(el) { expect(el).toBeTruthy(); await act(async () => el.click()); await settle() }
@@ -34,8 +35,8 @@ beforeEach(() => {
   HTMLDialogElement.prototype.close = function () { this.open = false }
   failExercises = false; exerciseRows = [strength, prehab]; existing = null
   api.from.mockImplementation(table => {
-    const query = { select: () => query, or: () => query, order: () => query, eq: () => query, single: () => query, abortSignal: () => query,
-      then: (resolve, reject) => Promise.resolve(table === 'exercises' ? (failExercises ? { error: new Error('Offline') } : { data: exerciseRows }) : { data: existing }).then(resolve, reject) }
+    const query = { select: () => query, or: () => query, order: () => query, eq: () => query, is: () => query, gt: () => query, gte: () => query, in: () => query, range: () => query, single: () => query, abortSignal: () => query,
+      then: (resolve, reject) => Promise.resolve(table === 'exercises' ? (failExercises ? { error: new Error('Offline') } : { data: exerciseRows }) : { data: table === 'workouts' ? existing && { ...existing, workout_exercises: withIds(existing.workout_exercises), workout_prehab: withIds(existing.workout_prehab) } : [] }).then(resolve, reject) }
     return query
   })
   api.rpc.mockResolvedValue({ data: 'saved-workout' })

@@ -3,7 +3,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
-import { runItems, runPrescriptionSignature, runTotals } from '../src/lib/runState.js'
+import { prescriptionWillChange, runItems, runPrescriptionSignature, runTotals } from '../src/lib/runState.js'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const db = new PGlite()
@@ -204,6 +204,34 @@ try {
     await asRole('authenticated', user)
     await denied(() => send(completion, id(27)), /prescription changed/)
     assert.equal(await send(completion, submission), feedbackId)
+  })
+  await check('the coach warning predicts exactly the saves that make an athlete start over', async () => {
+    await asRole('authenticated', coach)
+    const main = { exercise_id: exercise, position: 0, sets: 3, reps: 10, duration_seconds: null, rest_seconds: 30 }
+    const pre = { exercise_id: warmup, position: 0, sets: 1, reps: 6, duration_seconds: null, rest_seconds: 20 }
+    const second = { ...main, exercise_id: warmup, position: 1 }
+    const swap = (row, position) => ({ ...row, position })
+    const steps = [
+      ['baseline', [main, second], [pre]],
+      ['unchanged', [main, second], [pre], false], ['unchanged, listed in another order', [second, main], [pre], false],
+      ['sets', [{ ...main, sets: 4 }, second], [pre], true], ['reps', [{ ...main, sets: 4, reps: 12 }, second], [pre], true],
+      ['timed', [{ ...main, reps: null, duration_seconds: 30 }, second], [pre], true], ['rest', [{ ...main, rest_seconds: 0 }, second], [pre], true],
+      ['order', [swap(second, 0), swap(main, 1)], [pre], true], ['removal', [main], [pre], true], ['prehab dose', [main], [{ ...pre, reps: 8 }], true],
+      ['prehab removed', [main], [], true], ['moved to prehab', [second], [main], true], ['duplicate', [second, swap(second, 2)], [main], true],
+      ['a gap in positions closes', [swap(second, 0), swap(second, 1)], [main], true], ['unchanged again', [swap(second, 0), swap(second, 1)], [main], false],
+    ]
+    const stored = async () => {
+      const sql = table => query(`select exercise_id, position, sets, reps, duration_seconds, rest_seconds from public.${table} where workout_id=$1`, [workout])
+      return { main: await sql('workout_exercises'), prehab: await sql('workout_prehab') }
+    }
+    for (const [label, main, prehab, expected] of steps) {
+      const predicted = prescriptionWillChange(await stored(), { main, prehab })
+      const before = runPrescriptionSignature(await savedItems())
+      await save('Revised session', false, main, prehab)
+      const restarted = runPrescriptionSignature(await savedItems()) !== before
+      if (expected !== undefined) assert.equal(restarted, expected, label)
+      assert.equal(predicted, restarted, label)
+    }
   })
   console.log(`Verified ${checks} completion contract checks with real Postgres execution and RLS.`)
 } finally {
