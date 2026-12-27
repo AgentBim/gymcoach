@@ -1,17 +1,23 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useEffect, useCallback } from 'react'
 import { computeSingleAthleteStreak } from '../lib/streakData'
+import { useCollectionLoad } from './useCollectionLoad'
 
 export function useAthleteStreak(athleteId) {
-  const [state, setState] = useState({ loading: true, streak: 0, todayDue: true, todayWorkoutId: null, todayLogged: false })
-
-  const refresh = useCallback(async () => {
-    if (!athleteId) { setState(s => ({ ...s, loading: false })); return }
-    setState(s => ({ ...s, loading: true }))
-    const result = await computeSingleAthleteStreak(athleteId)
-    setState({ loading: false, ...(result || { streak: 0, todayDue: true, todayWorkoutId: null, todayLogged: false }) })
+  const load = useCallback(async signal => {
+    const result = await computeSingleAthleteStreak(athleteId, signal)
+    if (!result) throw new Error('The athlete schedule is unavailable.')
+    return result
   }, [athleteId])
-
-  useEffect(() => { refresh() }, [refresh])
-
-  return { ...state, refresh }
+  const result = useCollectionLoad(athleteId, load, null)
+  const { reload } = result
+  useEffect(() => {
+    if (!athleteId) return
+    window.addEventListener('focus', reload)
+    window.addEventListener('online', reload)
+    return () => {
+      window.removeEventListener('focus', reload)
+      window.removeEventListener('online', reload)
+    }
+  }, [athleteId, reload])
+  return { ...result.data, hasData: result.hasData, error: result.error, refresh: reload }
 }

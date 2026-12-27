@@ -33,7 +33,7 @@ export default function Athletes() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const { loading, rows, programs, reload } = useRoster(user?.id)
+  const { loading, rows, programs, reload, error: loadError, hasData } = useRoster(user?.id)
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [sel, setSel] = useState(() => new Set())
@@ -81,6 +81,7 @@ export default function Athletes() {
           {groups.map(g => <Pill key={g} on={filter === 'g:' + g} count={countFor('g:' + g)} onClick={() => setFilter('g:' + g)}>{g}</Pill>)}
         </PillRow>
 
+        {loadError && <p role="alert">Could not load the roster. <Button onClick={reload}>Retry</Button></p>}
         {loading ? <div style={{ color: 'var(--mu)', padding: 24 }}>Loading…</div> : (
           <Card style={{ overflow: 'hidden' }}>
             {!isMobile && (

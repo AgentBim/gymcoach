@@ -78,6 +78,7 @@ function ThreadView({ thread, today, onBack, onChanged, setToast }) {
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [schedule, setSchedule] = useState(null)
+  const [scheduleError, setScheduleError] = useState('')
   const [busy, setBusy] = useState(false)
   const scroller = useRef(null)
   const req = thread.request
@@ -86,10 +87,15 @@ function ThreadView({ thread, today, onBack, onChanged, setToast }) {
   useEffect(() => { scroller.current?.scrollTo({ top: 1e6 }) }, [athlete.id, thread.items.length])
   useEffect(() => {
     setSchedule(null)
-    if (req) loadAthleteSchedule(athlete.id).then(setSchedule)
+    setScheduleError('')
+    let active = true
+    if (req) loadAthleteSchedule(athlete.id)
+      .then(schedule => { if (active) setSchedule({ ...schedule, requestId: req.id }) })
+      .catch(error => { if (active) setScheduleError(error.message) })
+    return () => { active = false }
   }, [athlete.id, req?.id])
 
-  const fromPlan = schedule && req ? planFor(schedule, req.from_date) : null
+  const fromPlan = schedule && req && schedule.requestId === req.id ? planFor(schedule, req.from_date) : null
 
   async function send() {
     setSending(true)
@@ -152,7 +158,8 @@ function ThreadView({ thread, today, onBack, onChanged, setToast }) {
             <div style={{ fontSize: 14.5, fontWeight: 600, lineHeight: 1.4 }}>{reqTitle}</div>
             {req.note && <div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 4, lineHeight: 1.5 }}>"{req.note}"</div>}
             <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
-              <Button variant="primary" onClick={() => resolve('approve')} disabled={busy || !req.to_date || !schedule}>Approve</Button>
+              {scheduleError && <span role="alert">{scheduleError}</span>}
+              <Button variant="primary" onClick={() => resolve('approve')} disabled={busy || !req.to_date || !fromPlan?.workoutId || fromPlan.kind !== 'due'}>Approve</Button>
               <Button onClick={suggest} disabled={busy}>Suggest another day</Button>
               <Button variant="danger" onClick={() => resolve('decline')} disabled={busy}>Decline</Button>
             </div>
@@ -180,7 +187,7 @@ export default function Inbox() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const { loading, threads, reload } = useInbox(user?.id)
+  const { loading, threads, reload, error: loadError, hasData } = useInbox(user?.id)
   const [filter, setFilter] = useState('all')
   const [toast, setToast] = useState(null)
   const today = todayLocal()
@@ -194,13 +201,16 @@ export default function Inbox() {
 
   // Opening a thread marks it read.
   useEffect(() => {
-    if (!athleteId || !selected || !selected.unread) return
-    supabase.rpc('mark_thread_read', { p_athlete_id: selected.athlete.id }).then(() => { notifyInboxChanged() })
-  }, [athleteId, selected?.athlete.id, selected?.unread])
+    if (!athleteId || !selected?.unread) return
+    supabase.rpc('mark_thread_read', { p_athlete_id: selected.athlete.id }).then(({ error }) => {
+      if (!error) { notifyInboxChanged(); reload() }
+    })
+  }, [athleteId, selected?.athlete.id, selected?.unread, selected?.at, reload])
 
   const list = (
     <Card style={{ overflow: 'hidden', flex: isMobile ? 'none' : '1 1 320px', maxWidth: isMobile ? 'none' : 380, minWidth: isMobile ? 0 : 300, alignSelf: 'flex-start', width: isMobile ? '100%' : undefined }}>
-      {shown.length === 0 && <EmptyState>Nothing here. You're caught up.</EmptyState>}
+      {loadError && <p role="alert">Could not refresh the inbox. <Button onClick={reload}>Retry</Button></p>}
+      {hasData && shown.length === 0 && <EmptyState>Nothing here. You're caught up.</EmptyState>}
       {shown.map(t => <ThreadRow key={t.athlete.id} t={t} today={today} on={t.athlete.id === selectedId} onPick={() => navigate(`/inbox/${t.athlete.id}`)} />)}
     </Card>
   )

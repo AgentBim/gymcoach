@@ -30,12 +30,13 @@ beforeEach(() => {
   mounts = 0; unmounts = 0
   window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
   results = {
+    athletes: { data: athlete },
     workouts: { data: { id: 'workout', name: 'Session' } }, workout_exercises: { data: [{ id: 'row', sets: 3, exercises: { id: 'exercise', name: 'Bridge' } }] }, workout_prehab: { data: [] },
     athlete_day_overrides: { data: [] }, workout_feedback: { data: [] }, workout_assignments: { data: [] }, messages: { data: [] }, thread_state: { data: null }, schedule_requests: { data: [] }, athlete_coach_name: { data: 'Coach' },
   }
   const request = table => {
     const response = results[table]
-    const query = { select: () => query, eq: () => query, order: () => query, is: () => query, gt: () => query, maybeSingle: () => query,
+    const query = { select: () => query, range: () => query, eq: () => query, order: () => query, is: () => query, gt: () => query, maybeSingle: () => query,
       abortSignal: signal => { signals.push(signal); return query }, then: (resolve, reject) => Promise.resolve(response).then(resolve, reject) }
     return query
   }
@@ -98,7 +99,7 @@ describe('athlete portal loading lifecycle', () => {
     await act(async () => root.render(layoutTree())); await settle()
     const progressButton = [...document.querySelectorAll('button')].find(button => button.textContent === 'Workout progress stays here')
     progressButton.focus()
-    const pending = deferred(); results.messages = pending.promise
+    const pending = deferred(); results.athlete_day_overrides = pending.promise
     let request
     await act(async () => { request = state.refresh() })
     expect(document.body.textContent).toContain('Updating your training…')
@@ -112,11 +113,11 @@ describe('athlete portal loading lifecycle', () => {
     results.workout_feedback = { data: [{ id: 'completed', completed_date: '2026-11-28' }] }
     await act(async () => root.render(portalTree(athlete))); await settle()
     expect(state).toMatchObject({ hasData: true, ready: true, loading: false })
-    results.messages = { error: { message: 'Offline' }, data: null }
+    results.athlete_day_overrides = { error: { message: 'Offline' }, data: null }
     await act(async () => { expect(await state.refresh()).toBe(false) })
     expect(state).toMatchObject({ hasData: true, ready: false, loading: false, error: expect.any(Error) })
     expect(state.feedbackByDate.get('2026-11-28').id).toBe('completed')
-    results.messages = { data: [] }
+    results.athlete_day_overrides = { data: [] }
     await act(async () => { expect(await state.refresh()).toBe(true) })
     expect(state.ready).toBe(true)
   })
@@ -125,7 +126,8 @@ describe('athlete portal loading lifecycle', () => {
     const calls = api.from.mock.calls.length
     await act(async () => root.render(portalTree({ ...athlete }))); await settle()
     expect(api.from.mock.calls).toHaveLength(calls)
-    const pending = deferred(); results.messages = pending.promise
+    const pending = deferred(); results.athlete_day_overrides = pending.promise
+    results.athletes = { data: { ...athlete, id: 'athlete-b' } }
     await act(async () => root.render(portalTree({ ...athlete, id: 'athlete-b' })))
     expect(state).toMatchObject({ loading: true, hasData: false, athlete: { id: 'athlete-b' } })
     expect(state.feedback).toBeUndefined()

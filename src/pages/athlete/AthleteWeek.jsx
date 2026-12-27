@@ -53,13 +53,14 @@ export default function AthleteWeek() {
   const options = ask ? Array.from({ length: 14 }, (_, i) => shiftDateStr(today, i)).filter(d => d !== ask.date) : []
 
   async function sendRequest() {
+    if (!p.messagingReady) return
     setBusy(true); setError('')
     const { error: e } = await supabase.rpc('create_schedule_request', { p_from: ask.date, p_to: toDay, p_note: note.trim() || null })
     setBusy(false)
     if (e) { setError(e.message); return }
     setAsk(null); setToDay(null); setNote('')
     setToast('Request sent. Your coach will confirm or suggest another day.')
-    p.refresh()
+    p.reloadMessages()
   }
 
   return (
@@ -80,12 +81,13 @@ export default function AthleteWeek() {
         ))}
       </div>
 
+      {p.messagingError && <p role="alert">Schedule requests could not load. <Button onClick={p.reloadMessages}>Retry</Button></p>}
       <Card style={{ overflow: 'hidden' }}>
         {days.map((d, i) => {
           const isOpen = open === d.date && (d.workoutId || d.log)
           const isToday = d.date === today
           const pending = pendingFor(d.date)
-          const canAsk = !pending && d.date >= today && (d.status === 'due' || d.status === 'scheduled')
+          const canAsk = p.messagingReady && d.workoutId && !pending && d.date >= today && (d.status === 'due' || d.status === 'scheduled')
           return (
             <div key={d.date} style={{ borderTop: i ? '1px solid var(--br)' : 'none', background: isToday ? 'var(--s2)' : 'transparent' }}>
               <button type="button" aria-expanded={!!isOpen} onClick={() => setOpen(open === d.date ? null : d.date)}

@@ -1,4 +1,6 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useCallback } from 'react'
+import { useCollectionLoad } from '../hooks/useCollectionLoad'
+import { readAllRows } from './readAllRows'
 import { supabase } from './supabase'
 import { todayLocal } from './streaks'
 import { computeStreaks, fetchProgramDaysByProgramIds, fetchOverridesByAthleteIds } from './streakData'
@@ -11,37 +13,32 @@ import { buildRosterStatus } from './rosterStatus'
  * Athletes so the numbers match.
  */
 export function useRoster(coachId) {
-  const [state, setState] = useState({ loading: true, rows: [], feedback: [], programs: [], error: null })
-
-  const load = useCallback(async () => {
-    if (!coachId) return
+  const load = useCallback(async signal => {
     const today = todayLocal()
-    const { data: athletes, error } = await supabase
+    const athletes = await readAllRows(() => supabase
       .from('athletes')
       .select('id, full_name, group_name, level, email, user_id, invite_token, active_program_id, program_started_on, current_streak, streak_last_computed_date')
       .eq('coach_id', coachId)
       .order('full_name')
-    if (error) { setState(s => ({ ...s, loading: false, error })); return }
+      .order('id'), signal)
 
     const ids = athletes.map(a => a.id)
     const programIds = [...new Set(athletes.map(a => a.active_program_id).filter(Boolean))]
 
-    const [programsRes, daysByProgram, overridesMap, msgRes, fbRes] = await Promise.all([
-      supabase.from('programs').select('id, name, duration_weeks').eq('coach_id', coachId),
-      fetchProgramDaysByProgramIds(programIds),
-      fetchOverridesByAthleteIds(ids),
-      supabase.from('messages').select('id, athlete_id, sender, created_at, unsent_at').eq('coach_id', coachId).eq('sender', 'coach').gte('created_at', new Date(Date.now() - 3 * 86400000).toISOString()),
+    const [programs, daysByProgram, overridesMap, coachMessages, feedback] = await Promise.all([
+      readAllRows(() => supabase.from('programs').select('id, name, duration_weeks').eq('coach_id', coachId).order('id'), signal),
+      fetchProgramDaysByProgramIds(programIds, signal),
+      fetchOverridesByAthleteIds(ids, signal),
+      readAllRows(() => supabase.from('messages').select('id, athlete_id, sender, created_at, unsent_at').eq('coach_id', coachId).eq('sender', 'coach').gte('created_at', new Date(Date.now() - 3 * 86400000).toISOString()).order('id'), signal),
       ids.length
-        ? supabase.from('workout_feedback')
+        ? readAllRows(() => supabase.from('workout_feedback')
             .select('id, athlete_id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, completion_snapshot, workouts(name)')
             .in('athlete_id', ids)
-            .order('submitted_at', { ascending: false })
-        : Promise.resolve({ data: [] }),
+            .order('submitted_at', { ascending: false }).order('id'), signal)
+        : [],
     ])
 
-    const programs = programsRes.data || []
     const programsById = new Map(programs.map(p => [p.id, p]))
-    const feedback = fbRes.data || []
 
     const completedMap = new Map()
     feedback.forEach(f => {
@@ -51,11 +48,10 @@ export function useRoster(coachId) {
     })
 
     const streaks = computeStreaks(athletes, programsById, daysByProgram, completedMap, overridesMap)
-    const rows = buildRosterStatus({ athletes, programsById, daysByProgram, feedback, streaks, today, overridesMap, coachMessages: msgRes.data || [] })
-    setState({ loading: false, rows, feedback, programs, error: null })
+    const rows = buildRosterStatus({ athletes, programsById, daysByProgram, feedback, streaks, today, overridesMap, coachMessages })
+    return { rows, feedback, programs }
   }, [coachId])
 
-  useEffect(() => { load() }, [load])
-
-  return { ...state, reload: load }
+  const result = useCollectionLoad(coachId, load, { rows: [], feedback: [], programs: [] })
+  return { ...result.data, loading: result.loading, error: result.error, hasData: result.hasData, reload: result.reload }
 }
