@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAthleteAuth } from '../../hooks/useAthleteAuth'
 import { useAthletePortal } from '../../hooks/useAthletePortal'
-import { athleteStats } from '../../lib/athleteWeek'
+import { athleteStats, dayStatus, isScheduledTraining, matchesScheduledWorkout } from '../../lib/athleteWeek'
 import { feelOf } from '../../lib/feel'
 import { fmtLong } from '../../lib/dates'
 import { resolveDay } from '../../lib/streaks'
@@ -35,25 +35,27 @@ export default function AthleteProgress() {
   const daysInMonth = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()
   const stats = useMemo(() => athleteStats({ feedback: p.feedback, athlete, program, cells: p.cells, overrides: p.overrides, today }), [p.feedback, athlete, program, p.cells, p.overrides, today])
 
-  // Nothing was due before they started: the program's start, else their first log.
-  const firstDate = program && athlete.program_started_on ? athlete.program_started_on : [...p.feedbackByDate.keys()].sort()[0] || today
+  const planOn = date => resolveDay(date, program, athlete.program_started_on, p.cells, p.overrides)
   const kindOf = date => {
-    if (p.feedbackByDate.has(date)) return 'done'
-    if (date < firstDate) return 'rest'
-    const d = resolveDay(date, program, athlete.program_started_on, p.cells, p.overrides)
-    if (d.kind !== 'due') return 'rest'
-    return date < today ? 'miss' : date === today ? 'due' : 'fut'
+    const plan = planOn(date)
+    const log = p.feedbackByDate.get(date)
+    if (!plan.workoutId && !log) return 'rest'
+    const status = dayStatus(plan, log, date, today)
+    return status === 'missed' ? 'miss' : status === 'scheduled' ? 'fut' : status === 'optional' ? 'rest' : status
   }
-  const monthDue = Array.from({ length: daysInMonth }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`).filter(d => d <= today && (kindOf(d) === 'done' || kindOf(d) === 'miss'))
-  const monthDone = monthDue.filter(d => kindOf(d) === 'done').length
+  const monthDue = Array.from({ length: daysInMonth }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`)
+    .filter(date => (date < today || (date === today && p.feedbackByDate.has(date))) && isScheduledTraining(planOn(date)))
+  const monthDone = monthDue.filter(date => matchesScheduledWorkout(planOn(date), p.feedbackByDate.get(date))).length
 
   const log = p.feedbackByDate.get(sel)
   const kind = kindOf(sel)
   const feel = log && feelOf(log.emoji_rating)
   const reply = log && p.messages.find(m => m.sender === 'coach' && new Date(m.created_at) > new Date(log.submitted_at))
-  const title = log ? log.workouts?.name : kind === 'rest' ? 'Rest day' : kind === 'due' ? p.planFor(sel).name || 'Due today' : kind === 'miss' ? 'Not logged' : 'Coming up'
+  const title = log ? (log.completion_snapshot?.workout_name || log.workouts?.name || 'Workout logged') : kind === 'rest' ? 'Rest day' : kind === 'due' ? p.planFor(sel).name || 'Due today' : kind === 'miss' ? 'Not logged' : 'Coming up'
 
   const cellStyle = k => ({
+    logged: { background: 'var(--s2)', color: 'var(--tx)', border: '1px solid var(--br2)' },
+    different: { background: 'rgba(226,105,90,.14)', color: '#E2695A', border: '1px dashed #E2695A' },
     done: { background: 'var(--ac)', color: 'var(--ac-ink)', border: '1px solid var(--ac)' },
     due: { background: 'transparent', color: 'var(--ac)', border: '1.5px solid var(--ac)' },
     rest: { background: 'transparent', color: 'var(--mu)', border: '1px solid transparent' },
@@ -73,7 +75,7 @@ export default function AthleteProgress() {
       <Card style={{ padding: 16 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 12 }}>
           <h2 style={{ fontSize: 16, fontWeight: 700 }}>{new Date(first + 'T00:00:00').toLocaleDateString('en-US', { month: 'long' })}</h2>
-          <span style={{ fontSize: 12.5, color: 'var(--mu2)' }}>{monthDone} of {monthDue.length} due days</span>
+          <span style={{ fontSize: 12.5, color: 'var(--mu2)' }}>{monthDone} of {monthDue.length} scheduled days</span>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6, marginBottom: 6 }}>{DOW.map((d, i) => <Label key={i} style={{ textAlign: 'center' }}>{d}</Label>)}</div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6 }}>
@@ -82,19 +84,20 @@ export default function AthleteProgress() {
             const date = `${month}-${String(i + 1).padStart(2, '0')}`
             const k = kindOf(date)
             return (
-              <button key={date} type="button" aria-pressed={sel === date} aria-label={`${fmtLong(date)}, ${k === 'done' ? 'done' : k === 'rest' ? 'rest day' : k === 'due' ? 'due today' : k === 'miss' ? 'missed' : 'upcoming'}`} onClick={() => setSel(date)}
+              <button key={date} type="button" aria-pressed={sel === date} aria-label={`${fmtLong(date)}, ${k === 'done' ? 'scheduled workout logged' : k === 'different' ? 'different workout logged' : k === 'logged' ? 'workout logged' : k === 'rest' ? 'rest day' : k === 'due' ? 'due today' : k === 'miss' ? 'missed' : 'upcoming'}`} onClick={() => setSel(date)}
                 style={{ width: '100%', minWidth: 0, minHeight: 44, padding: 0, borderRadius: 10, fontSize: 14, fontWeight: 600, cursor: 'pointer', outline: sel === date ? '2px solid var(--tx)' : 'none', outlineOffset: 1, ...cellStyle(k) }}>{i + 1}</button>
             )
           })}
         </div>
         <div style={{ display: 'flex', gap: 14, fontSize: 12, color: 'var(--mu2)', marginTop: 12, flexWrap: 'wrap' }}>
-          <span><span style={{ color: 'var(--ac)' }}>●</span> Done</span><span><span style={{ color: 'var(--ac)' }}>○</span> Due today</span><span>Rest</span><span><span style={{ color: '#E2695A' }}>●</span> Missed</span>
+          <span><span style={{ color: 'var(--ac)' }}>●</span> Done</span><span><span style={{ color: 'var(--ac)' }}>○</span> Due today</span><span>Extra workout</span><span>Rest</span><span><span style={{ color: '#E2695A' }}>●</span> Missed</span>
         </div>
       </Card>
 
       <Card style={{ padding: 16 }}>
         <Label>{fmtLong(sel)}</Label>
         <div style={{ fontSize: 20, fontWeight: 700, margin: '6px 0 8px' }}>{title}</div>
+        {kind === 'different' && <p style={{ fontSize: 13, color: 'var(--mu2)' }}>This workout stays in your history but does not count toward {p.planFor(sel).name || 'the scheduled workout'}.</p>}
         {log && (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {log.rpe && <Chip tone="text" mono>RPE {log.rpe}</Chip>}

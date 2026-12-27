@@ -4,25 +4,35 @@
 import { resolveDay, resolveProgramCell, shiftDateStr } from './streaks'
 import { mondayOfStr, DAY_SHORT, DAY_LONG, fmtMonthDay } from './dates'
 
+export const isScheduledTraining = day => day.kind === 'due' && Boolean(day.workoutId)
+export const matchesScheduledWorkout = (day, log) => Boolean(day.workoutId && log?.workout_id === day.workoutId)
+export const logsDifferentWorkout = (day, workoutId) => isScheduledTraining(day) && day.workoutId !== workoutId
+
+/** A log is always kept as activity, but only the matching workout fulfils the schedule. */
+export function dayStatus(day, log, date, today) {
+  if (log) return matchesScheduledWorkout(day, log) ? 'done' : isScheduledTraining(day) ? 'different' : 'logged'
+  if (day.kind === 'due') return date < today ? 'missed' : date === today ? 'due' : 'scheduled'
+  return day.kind === 'optional' ? 'optional' : 'rest'
+}
+
 /**
  * @param monday   'YYYY-MM-DD' of the Monday to show
  * @param feedbackByDate Map(date -> feedback row) (the first/latest per date is fine)
  * @param overrides Map(date -> { day_type, workout_id, notes }) | undefined
  * @param ignoreOverrideDates Set(date) whose override should be ignored (a pending revert)
  * @returns 7 days: { date, label, long, num, kind, source, dayType, workoutId, notes, status, log, adjusted }
- *   status: done | missed | due | scheduled | optional | rest
+ *   status: done | different | logged | missed | due | scheduled | optional | rest
  */
 export function buildWeek({ monday, athlete, program, cells, overrides, feedbackByDate, today, ignoreOverrideDates = new Set() }) {
   return Array.from({ length: 7 }, (_, i) => {
     const date = shiftDateStr(monday, i)
     const ov = overrides && !ignoreOverrideDates.has(date) ? overrides : undefined
-    const d = resolveDay(date, program, athlete.program_started_on, cells, ov)
+    const resolved = resolveDay(date, program, athlete.program_started_on, cells, ov)
+    const d = resolved.source === 'free' && program && athlete.program_started_on && date < athlete.program_started_on
+      ? { ...resolved, kind: 'rest', dayType: 'rest' }
+      : resolved
     const log = feedbackByDate.get(date) || null
-    let status
-    if (log) status = 'done'
-    else if (d.kind === 'due') status = date < today ? 'missed' : date === today ? 'due' : 'scheduled'
-    else if (d.kind === 'optional') status = 'optional'
-    else status = 'rest'
+    const status = dayStatus(d, log, date, today)
     return {
       date, label: DAY_SHORT[i], long: DAY_LONG[i], num: Number(date.slice(8)),
       kind: d.kind, source: d.source, dayType: d.dayType, workoutId: d.workoutId, notes: d.notes,
@@ -56,15 +66,16 @@ export function athleteStats({ feedback, athlete, program, cells, overrides, tod
   const rpes = feedback.filter(f => f.rpe && f.completed_date && f.completed_date >= since).map(f => f.rpe)
   const avgRpe = rpes.length ? Math.round((rpes.reduce((a, b) => a + b, 0) / rpes.length) * 10) / 10 : null
 
+  const feedbackByDate = new Map(feedback.map(log => [log.completed_date, log]))
   let dueDays = 0
   let doneDue = 0
   for (let i = 1; i <= 28; i++) {
     const date = shiftDateStr(today, -i)
     if (program && athlete.program_started_on && date < athlete.program_started_on) break
     const d = resolveDay(date, program, athlete.program_started_on, cells, overrides)
-    if (d.kind !== 'due') continue
+    if (!isScheduledTraining(d)) continue
     dueDays++
-    if (dates.has(date)) doneDue++
+    if (matchesScheduledWorkout(d, feedbackByDate.get(date))) doneDue++
   }
   const followThrough = dueDays ? Math.round((doneDue / dueDays) * 100) : null
   return { doneThisMonth, avgRpe, followThrough }
@@ -87,12 +98,19 @@ export function weeklyTrend({ feedback, today, n = 5 }) {
 }
 
 /** Done / total scheduled sessions in the current pass through the program. */
-export function programProgress({ athlete, program, cells, completedDates, today }) {
+export function programProgress({ athlete, program, cells, overrides, feedbackByDate, today }) {
   if (!program || !athlete.program_started_on || athlete.program_started_on > today) return null
-  const total = [...cells.values()].filter(c => c.workout_id && (c.day_type || 'training') === 'training').length
   const startMonday = mondayOfStr(athlete.program_started_on)
   const diffWeeks = Math.round((new Date(mondayOfStr(today) + 'T00:00:00') - new Date(startMonday + 'T00:00:00')) / (7 * 86400000))
   const cycleStart = shiftDateStr(startMonday, Math.floor(diffWeeks / program.duration_weeks) * program.duration_weeks * 7)
-  const done = [...completedDates].filter(d => d >= cycleStart && d <= today).length
+  const end = shiftDateStr(cycleStart, program.duration_weeks * 7)
+  let date = cycleStart < athlete.program_started_on ? athlete.program_started_on : cycleStart
+  let done = 0, total = 0
+  for (; date < end; date = shiftDateStr(date, 1)) {
+    const day = resolveDay(date, program, athlete.program_started_on, cells, overrides)
+    if (!isScheduledTraining(day)) continue
+    total++
+    if (date <= today && matchesScheduledWorkout(day, feedbackByDate.get(date))) done++
+  }
   return { done, total, week: resolveProgramCell(athlete.program_started_on, program.duration_weeks, today).week_number }
 }

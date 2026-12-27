@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { useAthletePortal } from '../../hooks/useAthletePortal'
+import { logsDifferentWorkout } from '../../lib/athleteWeek'
 import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
 import { useRunDraft } from '../../hooks/useRunDraft'
 import { useDeadlineTimer } from '../../hooks/useDeadlineTimer'
@@ -43,6 +44,8 @@ function WorkoutRunner({ workoutId, date, p }) {
   const openKey = focus || current?.key
   const t = runTotals(items, state.done)
   const allDone = t.totalSets > 0 && t.doneSets === t.totalSets
+  const plan = p.planFor(date)
+  const differentWorkout = logsDifferentWorkout(plan, workoutId)
   const blocked = !ready || !!p.error || prescriptionChanged || !!state.pendingSubmission
 
   useEffect(() => {
@@ -119,6 +122,7 @@ function WorkoutRunner({ workoutId, date, p }) {
     <div className="workout-sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
     <main className="workout-session-body" style={{ paddingBottom: rest.active ? 250 : 180 }}>
       <DraftStatus draft={draft} />
+      {differentWorkout && !state.pendingSubmission && <div className="workout-session-notice">A different workout is scheduled: {plan.name || 'Workout'}. If you send this one, it will use your only log for the day and will not count toward the scheduled session. Ask your coach to change the schedule before you send a replacement.</div>}
       {state.pendingSubmission && <div className="workout-session-notice" role="status">Your saved submission is awaiting confirmation. Confirm delivery before changing or restarting this workout.<br /><Button onClick={() => navigate(`/athlete/finish/${workoutId}?date=${date}`)}>Review saved submission</Button></div>}
       {preview.error && <div className="workout-session-notice" role="alert">Could not refresh the full workout. Your last loaded workout is shown. Retry before marking sets or sending.<br /><Button onClick={preview.reload}>Retry workout</Button></div>}
       {prescriptionChanged && <div className="workout-session-notice" role="alert">Your coach changed this workout after you started. Your progress is saved. Review the updated exercises, then start over to track this version. Ask your coach if you need to keep the earlier record.<br /><Button disabled={!!state.pendingSubmission} onClick={() => setResetting(true)}>Review restart</Button></div>}

@@ -299,7 +299,7 @@ describe('standalone workouts alongside the training schedule', () => {
     const buttons = [...document.querySelectorAll('button')].filter(el => el.textContent === 'Start workout')
     expect(buttons).toHaveLength(kind === 'due' ? 2 : 1)
     expect(document.body.textContent).toContain(kind === 'due' ? scheduled.name : 'Rest day')
-    if (kind === 'due') expect(section.textContent).toContain('You can log only one workout today')
+    if (kind === 'due') expect(section.textContent).toContain('uses today’s one log and does not count toward')
     await click(section.querySelector('button'))
     expect(router.state.location.pathname).toBe('/athlete/run/standalone')
     expect(router.state.location.search).toBe('?date=' + date)
@@ -312,5 +312,51 @@ describe('standalone workouts alongside the training schedule', () => {
     expect(section.textContent).toContain('You already logged a workout today')
     expect(section.querySelector('button')).toBeNull()
     expect(button('Start workout')).toBeUndefined()
+  })
+})
+
+
+describe('logging a different workout on a scheduled day', () => {
+  const makePlan = id => day => day === date
+    ? { kind: 'due', workoutId: id, workout: { id }, name: 'Scheduled strength workout' }
+    : { kind: 'rest', workoutId: null, workout: null }
+
+  it('warns on direct run links before any sets are marked', async () => {
+    api.portal = { ...api.portal, planFor: makePlan('scheduled') }
+    await mount()
+    expect(document.body.textContent).toContain('A different workout is scheduled: Scheduled strength workout.')
+    expect(document.body.textContent).toContain('it will use your only log')
+    expect(api.rpc).not.toHaveBeenCalled()
+  })
+
+  it('requires deliberate confirmation, resets it if the schedule changes, and retries the same payload without relogging', async () => {
+    api.portal = { ...api.portal, planFor: makePlan('scheduled') }
+    seed({ pp1: 1, em1: 3, em2: 2 }, { rpe: 6, feel: null, note: '' })
+    await mount('finish')
+    const confirm = () => document.querySelector('[aria-label="Different scheduled workout"] input')
+    expect(sendButton().disabled).toBe(true)
+    await click(sendButton()); expect(api.rpc).not.toHaveBeenCalled()
+    await click(confirm())
+    expect(sendButton().disabled).toBe(false)
+    await publish({ portal: { ...api.portal, planFor: makePlan('new-scheduled') } })
+    expect(sendButton().disabled).toBe(true)
+    await click(confirm())
+    api.result = Promise.resolve({ error: new Error('Connection dropped') })
+    await click(sendButton())
+    const first = api.rpc.mock.calls[0]
+    expect(first[1].p_workout_id).toBe(workoutId)
+    expect(button('Retry saved submission')).toBeTruthy()
+    api.result = Promise.resolve({ data: 'receipt' })
+    await click(button('Retry saved submission'))
+    expect(api.rpc.mock.calls[1]).toEqual(first)
+    expect(document.body.textContent).toContain('Workout sent')
+  })
+
+  it('does not prompt when the coach schedules this workout as the replacement', async () => {
+    api.portal = { ...api.portal, planFor: makePlan(workoutId) }
+    seed({ pp1: 1, em1: 3, em2: 2 }, { rpe: 6, feel: null, note: '' })
+    await mount('finish')
+    expect(document.querySelector('[aria-label="Different scheduled workout"]')).toBeNull()
+    expect(sendButton().disabled).toBe(false)
   })
 })

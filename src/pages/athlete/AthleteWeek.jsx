@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
-import { buildWeek, programWeekOf, weekRange } from '../../lib/athleteWeek'
+import { buildWeek, isScheduledTraining, programWeekOf, weekRange } from '../../lib/athleteWeek'
 import { mondayOfStr, fmtShort } from '../../lib/dates'
 import { shiftDateStr } from '../../lib/streaks'
 import { Button, Card, Chip, Dialog, Icon, Label, UndoToast } from '../../components/ui'
@@ -25,7 +25,7 @@ function Exercises({ workoutId }) {
   )
 }
 
-const STATUS = { done: 'Done', missed: 'Missed', due: 'Due today', scheduled: 'Scheduled', optional: 'Optional · counts toward streak', rest: 'Rest day' }
+const STATUS = { different: 'Other workout logged · scheduled session not met', logged: 'Workout logged', done: 'Done', missed: 'Missed', due: 'Due today', scheduled: 'Scheduled', optional: 'Optional · counts toward streak', rest: 'Rest day' }
 
 // Week (mockup A5): this week and next, each day expandable, with a way to ask
 // the coach to move a day.
@@ -44,9 +44,9 @@ export default function AthleteWeek() {
   const monday = shiftDateStr(mondayOfStr(today), offset * 7)
   const days = buildWeek({ monday, athlete, program, cells: p.cells, overrides: p.overrides, feedbackByDate: p.feedbackByDate, today })
   const weekNo = programWeekOf(athlete, program, monday)
-  const dueDays = days.filter(d => d.kind === 'due')
+  const dueDays = days.filter(isScheduledTraining)
   const doneDays = dueDays.filter(d => d.status === 'done').length
-  const titleOf = d => (d.log ? d.log.workouts?.name : d.workoutId ? p.meta[d.workoutId]?.name : d.kind === 'optional' ? 'Recovery' : d.source === 'free' ? 'Any workout' : 'Rest')
+  const titleOf = d => (d.log ? (d.log.completion_snapshot?.workout_name || d.log.workouts?.name || p.meta[d.log.workout_id]?.name || 'Workout') : d.workoutId ? p.meta[d.workoutId]?.name : d.kind === 'optional' ? 'Recovery' : d.source === 'free' ? 'Any workout' : 'Rest')
   const pendingFor = date => p.requests.find(r => r.status === 'pending' && r.from_date === date)
 
   // Days the athlete could move to: upcoming, not the same day.
@@ -69,7 +69,7 @@ export default function AthleteWeek() {
         <h1 style={{ fontFamily: 'var(--font-head)', fontSize: 34, fontWeight: 800, lineHeight: 1.05, marginTop: 4 }}>{program && weekNo ? `Week ${weekNo} of ${program.duration_weeks}` : 'This week'}</h1>
         {dueDays.length > 0 && <div style={{ height: 6, borderRadius: 3, background: 'var(--br)', marginTop: 12 }}><div style={{ height: '100%', width: `${(doneDays / dueDays.length) * 100}%`, borderRadius: 3, background: 'var(--ac)' }} /></div>}
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, color: 'var(--mu2)', marginTop: 6 }}>
-          <span>{offset === 0 ? `${doneDays} of ${dueDays.length} sessions done` : 'Starts Monday'}</span><span>{weekRange(monday)}</span>
+          <span>{offset === 0 ? `${doneDays} of ${dueDays.length} scheduled sessions logged` : 'Starts Monday'}</span><span>{weekRange(monday)}</span>
         </div>
       </div>
 
@@ -102,7 +102,8 @@ export default function AthleteWeek() {
               </button>
               {isOpen && (
                 <div style={{ padding: '0 16px 16px 66px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <Exercises workoutId={d.workoutId || d.log?.workout_id} />
+                  {d.status === 'different' && <p style={{ fontSize: 13, color: 'var(--mu2)' }}>Scheduled: {p.meta[d.workoutId]?.name || 'Workout'}. This log is still in your history.</p>}
+                  <Exercises workoutId={d.log?.workout_id || d.workoutId} />
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     {isToday && d.status === 'due' && d.workoutId && <Link to={`/athlete/run/${d.workoutId}`} style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, padding: '0 16px', borderRadius: 10, background: 'var(--ac)', color: 'var(--ac-ink)', fontWeight: 700, fontSize: 14 }}>Start now</Link>}
                     {canAsk && <Button onClick={() => { setAsk(d); setToDay(null); setError('') }}>Ask coach to move</Button>}
