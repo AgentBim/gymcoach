@@ -476,6 +476,106 @@ describe('Quick fill', () => {
       expect(page()).toContain('2 exercises · 1 prehab')
       expect(page()).toContain('My own lift')
     })
+
+    describe('balance', () => {
+      const all = ['Arms', 'Back', 'Legs', 'Core', 'Shoulders']
+      const everything = () => all.flatMap(g => make(g, 9))
+      const slider = name => dialog().querySelector(`input[type=range][aria-label=${name}]`)
+      const slide = (name, value) => act(async () => Simulate.change(slider(name), { target: { value: String(value) } }))
+      const shown = () => Object.fromEntries([...dialog().querySelectorAll('.balance-row')].map(r => [r.querySelector('input').getAttribute('aria-label'), Number(r.querySelector('.balance-count').textContent.replace('None', '0'))]))
+      const listed = () => Object.fromEntries(Object.keys(shown()).map(p => [p, list().filter(name => part(name) === p).length]))
+      const total = () => Object.values(shown()).reduce((a, b) => a + b, 0)
+      async function start(rows, parts, n = 6) {
+        await preview(rows, parts, n); await click(button('Adjust balance'))
+      }
+      const lane = name => slider(name).parentElement
+      const point = async (el, type, x, y = 0, pointerType = 'touch') => act(async () => {
+        const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })
+        Object.assign(e, { pointerId: 1, pointerType }); el.dispatchEvent(e)
+      })
+      const width = name => { lane(name).getBoundingClientRect = () => ({ left: 0, width: 224 }) }
+
+      it('covers every part without touching a slider, and shows the counts first', async () => {
+        exerciseRows = everything(); await mount('/plan/workouts/new'); await choose('Generate')
+        await click(button('Legs')); expect(button('Adjust balance')).toBeUndefined()
+        await click(button('Full body'))
+        const summary = [...dialog().querySelectorAll('.balance-summary li')].map(li => li.textContent)
+        expect(dialog().querySelectorAll('input[type=range]')).toHaveLength(0)
+        await click(button('Preview exercises'))
+        for (const text of summary) expect(list().filter(name => part(name) === text.slice(0, -1))).toHaveLength(Number(text.at(-1)))
+        expect(new Set(list().map(part)).size).toBe(5)
+      })
+      it('waits for Update list, then matches the counts shown, and undoes it', async () => {
+        await start(everything(), ['Full body'], 8)
+        const was = list()
+        await slide('Legs', 100); await slide('Core', 0)
+        expect(list()).toEqual(was)
+        expect(total()).toBe(8)
+        expect(slider('Core').getAttribute('aria-valuetext')).toBe('None')
+        expect(slider('Legs').getAttribute('aria-valuetext')).toBe(shown().Legs + ' exercises, weight 100 of 100')
+        expect(heard()).toBe('Your list is unchanged. Update it to use the new balance.')
+        await click(button('Update list'))
+        expect(listed()).toEqual(shown()); expect(listed().Core).toBe(0)
+        expect(list().filter(name => was.includes(name)).length).toBe(8 - fresh().length)
+        // The second tap of a double tap.
+        const now = list(); await click(button('Undo')); expect(list()).toEqual(now)
+        wait(); await click(button('Undo')); expect(list()).toEqual(was)
+        expect(button('Update list')).toBeTruthy()
+        await click(button('Reset to balanced'))
+        expect(button('Update list')).toBeUndefined()
+        expect(slider('Legs').value).toBe('50')
+      })
+      it('keeps the balance when re-rolling, and Re-roll all follows a new one', async () => {
+        await start(everything(), ['Legs', 'Core'])
+        await slide('Legs', 80); await click(button('Update list')); wait()
+        const counts = shown(); expect(counts.Legs).toBeGreaterThan(3)
+        await pick(list()[0]); await click(button('Re-roll 1')); wait()
+        expect(listed()).toEqual(counts)
+        await slide('Core', 100); await click(button('Re-roll all 6'))
+        expect(listed()).toEqual(shown()); expect(button('Update list')).toBeUndefined()
+      })
+      it('does not put back what the coach removed until an option changes', async () => {
+        await start(everything(), ['Legs', 'Core'], 4)
+        await pick(...list().filter(name => part(name) === 'Core')); await click(button('Remove 2'))
+        expect(shown()).toEqual({ Legs: 2, Core: 0 }); expect(button('Update list')).toBeUndefined()
+        await slide('Core', 60); expect(list()).toHaveLength(2)
+        expect(button('Undo')).toBeTruthy(); expect(button('Update list')).toBeTruthy()
+        wait(); await click(button('Undo')); expect(list()).toHaveLength(4)
+      })
+      it('says when a part is short and shares the gap', async () => {
+        await start([...make('Legs', 1), ...make('Core', 9)], ['Legs', 'Core'])
+        // The library also has Glute Bridge, but it is already in the workout.
+        expect(shown()).toEqual({ Legs: 1, Core: 5 })
+        expect(dialog().querySelector('.balance').textContent).toContain('only 1 left')
+        await slide('Core', 0)
+        expect(dialog().querySelector('.balance-note').textContent).toBe('Only 1 of 6 can be picked. Raise a part that is set to None, or reduce the count.')
+        await slide('Legs', 0); expect(slider('Legs').value).toBe('10')
+      })
+      it('leaves prehab out of the balance', async () => {
+        await preview([...everything(), ...make('Core', 3, 'prehab')], ['Legs', 'Core'], 4, true)
+        await click(button('Adjust balance')); await slide('Core', 0); await click(button('Update list'))
+        expect(list().map(name => name.split(' ').slice(0, 2).join(' '))).toEqual([...Array(4).fill('Legs strength'), ...Array(2).fill('Core prehab')])
+      })
+      it('moves with the arrow keys in useful steps', async () => {
+        await start(everything(), ['Legs', 'Core'])
+        const press = key => act(async () => Simulate.keyDown(slider('Legs'), { key }))
+        await press('ArrowRight'); expect(slider('Legs').value).toBe('60')
+        await press('ArrowDown'); await press('ArrowLeft'); expect(slider('Legs').value).toBe('40')
+      })
+      it('ignores a finger that scrolls past, and follows one that moves sideways', async () => {
+        await start(everything(), ['Legs', 'Core']); width('Legs')
+        const el = lane('Legs')
+        await point(el, 'pointerdown', 200); expect(slider('Legs').value).toBe('50')
+        await point(el, 'pointermove', 203, 20); await point(el, 'pointermove', 60, 20); await point(el, 'pointerup', 60, 20); await point(el, 'click', 60, 20)
+        expect(slider('Legs').value).toBe('50')
+        await point(el, 'pointerdown', 112); await point(el, 'pointermove', 122); expect(slider('Legs').value).toBe('50')
+        await point(el, 'pointermove', 162); expect(slider('Legs').value).toBe('70')
+        await point(el, 'pointerup', 162)
+        // A tap straight after a drag still counts.
+        await point(el, 'pointerdown', 12); await point(el, 'pointerup', 12); await point(el, 'click', 12)
+        expect(slider('Legs').value).toBe('0')
+      })
+    })
   })
 
   describe('with prehab', () => {
