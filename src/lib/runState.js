@@ -20,7 +20,7 @@ function uuid() {
 export function newRunState(now = Date.now()) {
   return { version: VERSION, done: {}, startedAt: now, updatedAt: now,
     feedback: { feel: null, rpe: null, note: '' }, rest: null, hold: null,
-    submissionId: uuid(), prescriptionSignature: null, pendingSubmission: null }
+    submissionId: uuid(), prescriptionSignature: null, prescriptionAt: null, coachUpdate: null, pendingSubmission: null }
 }
 
 const integer = (n, min, max) => Number.isInteger(n) && n >= min && n <= max
@@ -63,6 +63,17 @@ function cleanPending(value, submissionId) {
   } }
 }
 
+// Only a message and labels, so a damaged one is dropped rather than the draft.
+const MARKS = ['restart', 'repeat', 'changed', 'new']
+function cleanCoachUpdate(value) {
+  if (!object(value) || !object(value.marks) || !integer(value.kept, 0, 500) || !integer(value.removed, 0, 10000)) return null
+  return {
+    kept: value.kept, removed: value.removed, finished: value.finished === true, seen: value.seen === true,
+    lost: ['some', 'all'].includes(value.lost) ? value.lost : null,
+    marks: Object.fromEntries(Object.entries(value.marks).filter(([, mark]) => MARKS.includes(mark))),
+  }
+}
+
 function cleanState(value, legacy = false) {
   if (!object(value) || (!legacy && value.version !== VERSION) || !object(value.done) ||
       (legacy && value.version !== undefined && value.version !== VERSION) ||
@@ -89,6 +100,10 @@ function cleanState(value, legacy = false) {
   if (typeof value.prescriptionSignature === 'string' && value.prescriptionSignature.length <= 100000) {
     state.prescriptionSignature = value.prescriptionSignature
   }
+  // When that version was read from the server. A time still to come means the
+  // device's clock was put back, so it can't be compared.
+  if (Number.isFinite(value.prescriptionAt) && value.prescriptionAt > 0 && value.prescriptionAt <= Date.now()) state.prescriptionAt = value.prescriptionAt
+  state.coachUpdate = cleanCoachUpdate(value.coachUpdate)
   return state
 }
 
@@ -161,6 +176,10 @@ function persist(key, owner, state) {
 function emit(key) { listeners.get(key)?.forEach(listener => listener()) }
 const sameState = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
+const unreadable = older => older
+  ? 'A saved draft could not be read. Check your sets before continuing.'
+  : 'Your saved draft could not be read, so this workout starts from the beginning. Tick your finished sets again.'
+
 export function getRunDraft(athleteId, date, workoutId) {
   const key = keyFor(athleteId, date, workoutId)
   if (!records.has(key)) {
@@ -168,9 +187,9 @@ export function getRunDraft(athleteId, date, workoutId) {
     const stored = key ? readStored(key, owner) : { state: null, storageStatus: 'memory' }
     let result = { state: stored.state || newRunState(), exists: !!stored.state,
       storageStatus: stored.storageStatus, storageError: storageMessage(stored.storageStatus), externalUpdate: false,
-      recoveryError: stored.invalid ? 'A saved draft could not be read. Check your sets before continuing.' : null }
+      recoveryError: stored.invalid ? unreadable(!!stored.state) : null }
     if (stored.state && stored.storageStatus === 'session') result = { ...result, ...persist(key, owner, stored.state) }
-    if (stored.invalid) result.storageError = 'A saved draft could not be read. Check your sets before continuing.'
+    if (stored.invalid) result.storageError = result.recoveryError
     records.set(key, result)
   }
   return records.get(key)
@@ -323,9 +342,9 @@ export function runPrescriptionSignature(items) {
  * Would saving `next` over `stored` give athletes a changed workout? Both are
  * { main, prehab } rows as save_workout takes them.
  *
- * An athlete has to start over when runPrescriptionSignature changes. That
- * covers each row's id, and save_workout gives every row a new id unless all
- * of them match on exactly these values, so any difference restarts everyone.
+ * save_workout gives every row a new id unless all of them match on exactly
+ * these values. What a signed-in athlete then keeps is in coachUpdate.js; one
+ * on a share link starts over whatever changed.
  */
 export function prescriptionWillChange(stored, next) {
   const key = ({ main, prehab }) => [['main', main], ['prehab', prehab]].flatMap(([lane, rows]) => rows.map(r =>

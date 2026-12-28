@@ -11,6 +11,10 @@
 .workout-draft-status { font-size:12px; line-height:1.5; color:var(--mu2); margin:0 0 14px; }
 .workout-session-notice { border:1px solid var(--br2); border-radius:14px; padding:16px; margin-bottom:16px; background:var(--s2); font-size:14px; line-height:1.5; }
 .workout-session-notice button { margin-top:12px; }
+.workout-session-notice.is-coach-update { border-color:rgba(231,162,62,.4); background:rgba(231,162,62,.08); scroll-margin-top:90px; }
+.workout-session-notice:focus { outline:2px solid var(--ac); outline-offset:3px; }
+.workout-coach-mark { display:block; font-size:12.5px; line-height:1.45; font-weight:600; color:#E7A23E; margin-top:3px; }
+.workout-exercise .workout-coach-mark { margin:0 0 10px; }
 .workout-exercise { border:1px solid rgba(199,228,92,.4); background:var(--s2); border-radius:16px; padding:16px; margin-bottom:10px; }
 .workout-exercise h2 { font-size:20px; font-weight:700; }
 .workout-exercise-dose { font-size:13.5px; color:var(--mu2); margin:3px 0 10px; }
