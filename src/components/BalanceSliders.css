@@ -1,0 +1,54 @@
+.balance { border: 1px solid var(--br2); border-radius: 8px; padding: 0 12px 12px; min-width: 0; }
+.balance-head { display: flex; align-items: center; gap: 8px; min-height: 48px; }
+.balance-toggle { flex: 1; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 6px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--tx); font-size: 14px; font-weight: 700; text-align: left; white-space: nowrap; }
+.balance-toggle svg { flex-shrink: 0; color: var(--mu2); transition: transform 160ms ease-out; }
+.balance-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.balance-reset { flex-shrink: 0; min-height: 44px; padding: 0 0 0 8px; border: 0; border-radius: 6px; background: none; color: var(--ac); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.balance-reset[aria-disabled="true"] { color: var(--mu2); cursor: default; }
+
+/* One block per exercise, so trading one part for another is visible. */
+.balance-strip { display: flex; gap: 3px; height: 8px; }
+.balance-strip span { flex: 1; border-radius: 2px; background: var(--part, transparent); transition: background-color 160ms ease-out; }
+.balance-strip span[data-missing] { box-shadow: inset 0 0 0 1px var(--mu); }
+.balance-summary { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 10px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--mu2); }
+.balance-summary strong { margin-left: 5px; color: var(--tx); font-family: var(--mono); font-weight: 600; }
+.balance-note { margin: 8px 0 0; font-size: 13px; line-height: 1.4; color: var(--mu2); }
+/* Room for two lines, so a longer note can't move the sliders in a bottom sheet. */
+@media (max-width: 768px) { .balance-open .balance-note { min-height: 2.8em; } }
+
+.balance-row, .balance-scale { display: grid; grid-template-columns: 72px minmax(0, 1fr) 36px; column-gap: 10px; align-items: center; }
+.balance-open { animation: balance-in 160ms ease-out; }
+@keyframes balance-in { from { opacity: 0; transform: translateY(-4px); } }
+.balance-scale { margin-top: 12px; font-size: 12px; color: var(--mu2); }
+.balance-scale div { grid-column: 2; display: flex; justify-content: space-between; }
+.balance-name { font-size: 13px; font-weight: 600; line-height: 1.25; }
+.balance-name small { display: block; font-size: 12px; font-weight: 500; color: var(--amber); }
+.balance-count { text-align: right; font-family: var(--mono); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.balance-count[data-zero] { color: var(--mu2); font-weight: 500; }
+.balance-count[data-none] { font-size: 13px; }
+
+/* The whole 44px lane takes the finger. Vertical swipes still scroll the dialog;
+   the input itself is for the keyboard and assistive technology. */
+.balance-lane { --thumb: 24px; position: relative; height: 44px; touch-action: pan-y; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+.balance-lane input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; pointer-events: none; }
+.balance-track, .balance-fill, .balance-even { position: absolute; top: 50%; pointer-events: none; }
+.balance-track { left: 0; right: 0; height: 6px; margin-top: -3px; border-radius: 3px; background: var(--mu); }
+.balance-fill { left: 0; width: calc(var(--at) * (100% - var(--thumb)) + var(--thumb) / 2); height: 6px; margin-top: -3px; border-radius: 3px; background: var(--part); transition: width 140ms ease-out; }
+.balance-even { left: 50%; width: 2px; height: 14px; margin: -7px 0 0 -1px; border-radius: 1px; background: var(--mu2); }
+.balance-thumb { position: absolute; top: 50%; left: calc(var(--at) * (100% - var(--thumb))); width: var(--thumb); height: var(--thumb); margin-top: calc(var(--thumb) / -2); border-radius: 50%; background: var(--tx); border: 3px solid var(--s1); box-shadow: 0 0 0 2px var(--part), 0 2px 6px rgba(0,0,0,.45); pointer-events: none; transition: left 140ms ease-out, transform 120ms ease-out, box-shadow 120ms ease-out; }
+@media (hover: hover) { .balance-lane:hover .balance-thumb { box-shadow: 0 0 0 3px var(--part), 0 2px 6px rgba(0,0,0,.45); } }
+.balance-lane[data-held] { cursor: grabbing; }
+.balance-lane[data-held] .balance-thumb { transform: scale(1.12); box-shadow: 0 0 0 3px var(--part), 0 0 0 10px var(--part-soft), 0 4px 10px rgba(0,0,0,.5); transition: transform 120ms ease-out, box-shadow 120ms ease-out; }
+.balance-lane[data-held] .balance-fill { transition: none; }
+.balance-lane:not([data-held]) input:focus-visible ~ .balance-thumb { outline: 2px solid var(--ac); outline-offset: 5px; }
+.balance-lane[data-off] { cursor: default; opacity: .4; }
+.balance-lane[data-off] .balance-thumb { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .balance *, .balance-open { transition: none !important; animation: none !important; }
+}
+@media (forced-colors: active) {
+  .balance-track { background: CanvasText; }
+  .balance-fill, .balance-strip span:not([data-missing]) { background: Highlight; }
+  .balance-thumb { background: ButtonText; border-color: Canvas; }
+}

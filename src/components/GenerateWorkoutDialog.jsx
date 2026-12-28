@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { MUSCLE_GROUPS } from '../lib/programGenerator'
-import { fillPreview, pickPrehab, PREHAB_COUNT, prehabShortfall, previewWorkoutExercises, removeRows, rerollRows, toPreviewRow, WORKOUT_GENERATOR_COUNTS } from '../lib/workoutGenerator'
+import { explainShares, keepWeights, sameBalance, setLevel, shareExercises, shuffled, tally } from '../lib/bodyPartBalance'
+import { availableByPart, fillPreview, isPrehab, matchTarget, partOf, pickPrehab, PREHAB_COUNT, prehabShortfall, previewWorkoutExercises, removeRows, rerollRows, toPreviewRow, WORKOUT_GENERATOR_COUNTS } from '../lib/workoutGenerator'
+import BalanceSliders from './BalanceSliders'
 import IncludePrehab from './IncludePrehab'
 import { Button, Chip, Dialog } from './ui'
 
@@ -12,7 +14,6 @@ const hint = { fontSize: 13, color: 'var(--mu2)', margin: '0 0 8px' }
 const footerRow = { display: 'flex', alignItems: 'center', gap: 8 }
 
 const exercises = n => n + ' exercise' + (n === 1 ? '' : 's')
-const isPrehab = row => row.kind === 'prehab'
 const sameParts = (a, b) => a.length === b.length && a.every(part => b.includes(part))
 // Holding Enter would otherwise press the button again and again.
 const pressOnce = e => { if (e.repeat && e.key === 'Enter') e.preventDefault() }
@@ -24,7 +25,9 @@ function addLabel(main, prehab) {
 }
 
 // Everything in the preview gets added. Ticking rows only selects them, to
-// re-roll or remove. Changing the options never takes anything out of the list.
+// re-roll or remove. Changing the options never takes anything out of the list:
+// it adds what is missing, and offers "Update list" when the list and the options
+// no longer agree.
 export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingIds }) {
   const [bodyParts, setBodyParts] = useState([])
   const [count, setCount] = useState(6)
@@ -33,14 +36,19 @@ export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingId
   const [rows, setRows] = useState(null)
   // How many prehab exercises to aim for: fewer once the coach removes some.
   const [prehabCount, setPrehabCount] = useState(PREHAB_COUNT)
-  // The body parts the list was last picked from.
-  const [rolledParts, setRolledParts] = useState([])
+  // Slider positions by body part; a part without one has an even share.
+  const [weights, setWeights] = useState({})
+  // Settles ties between parts, so the counts shown are the ones generated.
+  const [order, setOrder] = useState(() => shuffled(MUSCLE_GROUPS))
+  // The body parts and weights the list was last picked from.
+  const [rolled, setRolled] = useState({ parts: [], weights: {} })
   const [news, setNews] = useState({ text: '', turn: 0 })
   // What the last re-roll or remove changed, for its Undo.
   const [before, setBefore] = useState(null)
   // Exercises swapped away or removed, by id, in the order they went.
   const dropped = useRef(new Map())
   const changedAt = useRef(-Infinity)
+  const updatedAt = useRef(-Infinity)
   const previewArea = useRef(null)
 
   const fullBody = bodyParts.length === MUSCLE_GROUPS.length
@@ -51,6 +59,25 @@ export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingId
   const over = main.length - count
   // Removing can leave a count too small to start a new preview from.
   const usualCount = WORKOUT_GENERATOR_COUNTS.includes(count) ? count : 6
+
+  // Fixed order for the sliders, whatever order the parts were chosen in.
+  const chosen = MUSCLE_GROUPS.filter(part => bodyParts.includes(part))
+  const available = availableByPart({ pool, bodyParts, existingIds })
+  const partsMoved = !sameParts(bodyParts, rolled.parts)
+  // Where the options, as given, leave the list: what each part should have, and
+  // whether the list needs updating to get there. Exercises the coach removed or
+  // re-rolled don't count as a difference; a changed option does.
+  function plan({ parts = chosen, level = weights, n = count } = {}) {
+    const target = shareExercises({ parts, weights: level, count: n, available: availableByPart({ pool, bodyParts: parts, existingIds }), order }).counts
+    const has = tally(parts, main.map(partOf)), wanted = parts.reduce((sum, part) => sum + target[part], 0)
+    const changed = !sameParts(parts, rolled.parts) || !sameBalance(level, rolled.weights, parts)
+    return { target, has, outdated: main.length > 0 && wanted > 0 && (main.length !== wanted || (changed && parts.some(part => has[part] !== target[part]))) }
+  }
+  const { target, has, outdated } = plan()
+  const listCounts = main.length > 0 && !outdated
+  const shares = listCounts ? has : target
+  const shareNotes = explainShares({ parts: chosen, weights, count, available, counts: target, allParts: fullBody })
+  const balance = partsMoved || !sameBalance(weights, rolled.weights, chosen) ? { weights, order } : null
 
   const say = text => setNews(previous => ({ text, turn: previous.turn + 1 }))
   const hasPreview = !!rows
@@ -65,12 +92,15 @@ export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingId
     return soon
   }
 
+  // A new list from scratch can leave different parts out.
+  function startOver() { setRows(null); setOrder(shuffled(MUSCLE_GROUPS)); say('') }
+
   function generate() {
     if (tooSoon()) return
-    const { picks } = previewWorkoutExercises({ pool, bodyParts, count, existingIds })
+    const { picks } = previewWorkoutExercises({ pool, bodyParts, count, existingIds, weights, order })
     const warmups = includePrehab ? pickPrehab({ pool, bodyParts, existingIds }) : []
     setRows([...picks, ...warmups].map(ex => toPreviewRow(ex)))
-    setPrehabCount(PREHAB_COUNT); setRolledParts(bodyParts); setBefore(null)
+    setPrehabCount(PREHAB_COUNT); setRolled({ parts: bodyParts, weights }); setBefore(null)
     say(picks.length || warmups.length ? 'Found ' + exercises(picks.length) + (warmups.length ? ' and ' + warmups.length + ' prehab.' : '.') : 'No matching exercises found.')
   }
 
@@ -79,16 +109,34 @@ export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingId
     setBefore(null)
     if (!rows) return
     // With nothing listed there is nothing to keep, so start afresh.
-    if (!shown.length) { setRows(null); say(''); return }
-    const next = fillPreview({ rows, pool, bodyParts, count, includePrehab, prehabCount, existingIds, dropped: dropped.current, ...options })
+    if (!shown.length) { startOver(); return }
+    const next = fillPreview({ rows, pool, bodyParts, count, weights, order, includePrehab, prehabCount, existingIds, dropped: dropped.current, ...options })
     setRows(next.rows)
     const added = [next.main && exercises(next.main), next.prehab && next.prehab + ' prehab'].filter(Boolean).join(' and ')
     say(added ? 'Added ' + added + '. The rest of your list is unchanged.' : unchanged)
   }
   function changeParts(parts) {
-    setBodyParts(parts)
-    update({ bodyParts: parts }, parts.length ? 'Your list is unchanged. Re-roll to use the new body parts.' : 'Your list is unchanged. Choose a body part to re-roll.')
+    const kept = keepWeights(weights, parts)
+    setBodyParts(parts); setWeights(kept)
+    update({ bodyParts: parts, weights: kept }, plan({ parts, level: kept }).outdated ? 'Your list is unchanged. Update or re-roll it to use the new body parts.' : parts.length ? 'Your list is unchanged.' : 'Your list is unchanged. Choose a body part to re-roll.')
   }
+  // Sliders only set the aim. A list that no longer fits waits for Update list.
+  function changeWeights(next) {
+    setWeights(next)
+    if (!main.length) return
+    const text = plan({ level: next }).outdated ? 'Your list is unchanged. Update it to use the new balance.' : 'Your list fits this balance.'
+    if (text !== news.text) say(text)
+  }
+  function updateList() {
+    const next = matchTarget({ rows, target, pool, existingIds, dropped: dropped.current })
+    const swapped = Math.min(next.added, next.removed), extra = next.added - swapped, cut = next.removed - swapped
+    setBefore(snapshot()); setRows(next.rows); setRolled({ parts: bodyParts, weights })
+    tooSoon(); updatedAt.current = performance.now()
+    say('List updated: ' + [swapped && swapped + ' swapped', extra && extra + ' added', cut && cut + ' removed'].filter(Boolean).join(', ') + '.')
+    // Update list goes away, and Undo takes its place.
+    previewArea.current?.focus({ preventScroll: true })
+  }
+  const snapshot = () => ({ rows, count, prehabCount, includePrehab, rolled, order })
   function changeCount(n) {
     setCount(n)
     update({ count: n }, main.length > n ? 'Nothing was removed. You have ' + (main.length - n) + ' more than ' + n + '.' : main.length === n ? 'Your list is unchanged.'
@@ -99,7 +147,7 @@ export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingId
     if (on) return update({ includePrehab: on }, rows?.some(isPrehab) ? 'Your prehab picks are back.' : 'No prehab to add.')
     setBefore(null)
     if (!rows?.some(isPrehab)) return
-    if (!main.length) { setRows(null); setCount(usualCount); say(''); return }
+    if (!main.length) { startOver(); setCount(usualCount); return }
     setRows(rows.map(row => isPrehab(row) ? { ...row, selected: false, fresh: false } : row))
     say('Prehab left out. Include it again to get the same picks back.')
   }
@@ -111,10 +159,12 @@ export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingId
     if (tooSoon() && !selected.length) return
     const targets = selected.length ? selected : shown
     // New body parts would never appear if each swap matched the old ones.
-    const { rows: next, swapped } = rerollRows({ rows, keys: new Set(targets.map(row => row.key)), pool, bodyParts, matchPart: sameParts(bodyParts, rolledParts), existingIds, dropped: dropped.current })
+    const { rows: next, swapped } = rerollRows({ rows, keys: new Set(targets.map(row => row.key)), pool, bodyParts, matchPart: !partsMoved, balance, existingIds, dropped: dropped.current })
     const stuck = targets.length - swapped, stayed = shown.length - targets.length
-    setBefore(swapped ? { rows, count, prehabCount, includePrehab, rolledParts } : null)
-    setRows(next); setRolledParts(bodyParts)
+    setBefore(swapped ? snapshot() : null)
+    setRows(next)
+    // Re-rolling only some of them can leave the list short of a new balance.
+    if (targets.length === shown.length) setRolled({ parts: bodyParts, weights })
     say(!swapped ? 'Nothing else matches, so your list is unchanged.'
       : stuck ? 'Re-rolled ' + swapped + ' of ' + targets.length + '. Nothing else matches for the other ' + (stuck === 1 ? 'one, so it stays.' : stuck + ', so they stay.')
         : 'Re-rolled ' + exercises(swapped) + '.' + (stayed ? ' The other ' + stayed + ' stayed.' : ''))
@@ -124,9 +174,9 @@ export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingId
     tooSoon()
     const gone = selected.filter(row => !isPrehab(row)).length, prehabLeft = prehab.length - (selected.length - gone)
     const empty = selected.length === shown.length
-    setBefore({ rows, count, prehabCount, includePrehab, rolledParts })
+    setBefore(snapshot())
     setRows(removeRows({ rows, keys: new Set(selected.map(row => row.key)), dropped: dropped.current }))
-    if (empty) { setCount(usualCount); say('Removed everything.') }
+    if (empty) { setCount(usualCount); setOrder(shuffled(MUSCLE_GROUPS)); say('Removed everything.') }
     else {
       // The count follows, so what was removed isn't filled in again later.
       if (gone) setCount(Math.min(count, main.length - gone))
@@ -140,8 +190,10 @@ export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingId
     if (empty) previewArea.current?.focus({ preventScroll: true })
   }
   function undo() {
+    // A double tap on Update list would land here.
+    if (performance.now() - updatedAt.current < 800) return
     setRows(before.rows); setCount(before.count); setPrehabCount(before.prehabCount)
-    setIncludePrehab(before.includePrehab); setRolledParts(before.rolledParts); setBefore(null)
+    setIncludePrehab(before.includePrehab); setRolled(before.rolled); setOrder(before.order); setBefore(null)
     tooSoon()
     say('Your list is back as it was.')
     // Undo's own button goes away.
@@ -164,18 +216,20 @@ export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingId
 
   const summary = !shown.length && before ? 'Your list is empty. Undo brings it back, or preview new exercises.'
     : !bodyParts.length ? 'Choose a body part to re-roll. Your list stays as it is.'
-      : over < 0 ? 'Only ' + main.length + ' of ' + count + ' requested exercises match and are not already in the workout. ' + (fullBody ? 'Reduce the count, or add exercises to your library.' : 'Choose more body parts or reduce the count.')
-        : over > 0 ? 'You have ' + main.length + ' here, more than the ' + count + ' you chose. All of them get added unless you select ' + over + ' and remove ' + (over === 1 ? 'it.' : 'them.')
+      : outdated && over <= 0 ? 'This list is from before your last change. Update list makes it fit, or add it as it is.'
+      : over < 0 ? 'Only ' + main.length + ' of ' + count + ' requested exercises match and are not already in the workout. ' + shareNotes.advice
+        : over > 0 ? 'You have ' + main.length + ' here, more than the ' + count + ' you chose. All of them get added unless you select ' + over + ' and remove ' + (over === 1 ? 'it.' : 'them.') + (outdated ? ' Update list does it for you.' : '')
           : 'Everything here gets added. Select any you want to re-roll or remove.'
   const counts = WORKOUT_GENERATOR_COUNTS.includes(count) ? WORKOUT_GENERATOR_COUNTS : [count, ...WORKOUT_GENERATOR_COUNTS]
 
   return (
     <Dialog title="Generate by body part" subtitle="Pick exercises from your library. Nothing is saved here." onClose={onClose} pinFooter
       footer={<div style={{ display: 'grid', gap: 8, width: '100%' }}>
-        <div style={{ ...footerRow, minHeight: before ? 44 : 0 }}>
+        <div style={{ ...footerRow, minHeight: rows ? 44 : 0 }}>
           {/* The space makes a repeated message count as new, so it is read out again. */}
           <p role="status" style={{ flex: 1, minWidth: 0, margin: 0, fontSize: 13, overflowWrap: 'anywhere' }}>{news.text}{news.text && news.turn % 2 ? '\u00a0' : ''}</p>
           {before && <Button onKeyDown={pressOnce} onClick={undo} style={{ minHeight: 44, minWidth: 44, border: 'none', color: 'var(--ac)' }}>Undo</Button>}
+          {outdated && <Button onKeyDown={pressOnce} onClick={updateList} style={{ minHeight: 44, padding: '0 10px', color: 'var(--ac)', borderColor: 'var(--ac)' }}>Update list</Button>}
         </div>
         {/* These keep their places when the selection changes, so nothing moves under a finger. */}
         <div style={footerRow}>
@@ -214,6 +268,11 @@ export default function GenerateWorkoutDialog({ pool, onClose, onAdd, existingId
             {counts.map(n => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
+        {count > 0 && chosen.length > 1 && (
+          <BalanceSliders parts={chosen} weights={weights} counts={shares} total={count} available={available}
+            {...(listCounts ? { ...shareNotes, important: false } : shareNotes)}
+            onChange={(part, level) => changeWeights(setLevel(weights, part, level, chosen.filter(p => available[p])))} onReset={() => changeWeights({})} />
+        )}
         <IncludePrehab checked={includePrehab} onChange={changePrehab}>
           Up to 2 warm-ups for these body parts, added to Prehab first. Any already there stay.
         </IncludePrehab>
