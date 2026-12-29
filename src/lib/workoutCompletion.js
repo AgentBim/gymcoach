@@ -12,9 +12,19 @@ export function completionSnapshot(items, done) {
   })) }
 }
 
+/**
+ * What a logged workout was called when it was logged. A log outlives its
+ * workout: the coach may rename or remove it, and `workouts` is then null.
+ * Older logs saved no name, so they use the current one while it's readable.
+ */
+export function loggedWorkoutName(log, fallback = 'Workout') {
+  const names = [log?.completion_snapshot?.workout_name, log?.workouts?.name]
+  return names.find(name => typeof name === 'string' && name.trim()) || fallback
+}
+
 export function completionSummary(snapshot) {
   if (snapshot?.version !== 1 || !Array.isArray(snapshot.items) || !snapshot.items.length) return null
-  if (!snapshot.items.every(item => ['main', 'prehab'].includes(item.group)
+  if (!snapshot.items.every(item => ['main', 'prehab'].includes(item?.group)
     && Number.isInteger(item.prescribed_sets) && item.prescribed_sets > 0
     && Number.isInteger(item.completed_sets) && item.completed_sets >= 0
     && item.completed_sets <= item.prescribed_sets)) return null

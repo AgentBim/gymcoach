@@ -7,6 +7,7 @@ import { WorkoutLoadState } from '../../components/WorkoutSessionStatus'
 import { buildWeek } from '../../lib/athleteWeek'
 import { fmtLong, fmtShort, mondayOfStr, daysBetween } from '../../lib/dates'
 import { shiftDateStr } from '../../lib/streaks'
+import { loggedWorkoutName } from '../../lib/workoutCompletion'
 import { Avatar, Button, Card, Chip, Dot, Icon, Label } from '../../components/ui'
 
 const minutesFor = w => Math.max(5, Math.round((w.exercises * 6) + (w.prehab * 3)))
@@ -90,7 +91,7 @@ export default function AthleteToday() {
         <Card style={{ padding: 18 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <span style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(199,228,92,.14)', color: 'var(--ac)', display: 'grid', placeItems: 'center' }}><Icon name="check" size={22} strokeWidth={2.4} /></span>
-            <div><div style={{ fontSize: 16, fontWeight: 700 }}>{logged.workouts?.name || 'Workout'} logged</div><div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 2 }}>Your streak is {p.streak} days. Your coach sees this today.</div></div>
+            <div><div style={{ fontSize: 16, fontWeight: 700 }}>{loggedWorkoutName(logged)} logged</div><div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 2 }}>Your streak is {p.streak} days. Your coach sees this today.</div></div>
           </div>
           <p style={{ fontSize: 13, color: 'var(--mu2)', lineHeight: 1.5, marginTop: 12 }}>Today's workout is logged. This app currently logs one workout per day.</p>
         </Card>
