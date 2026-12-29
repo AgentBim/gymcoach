@@ -105,7 +105,9 @@ that matches the supplied catalog. The harness assumes:
   the snapshot columns/validator and the partial feedback uniqueness indexes.
   Provide the signed-in and share RPCs, archive, delete and roster RPCs, and
   their dependencies. The old media fixture by itself predates these objects.
-- Use `psql` and Python 3 with `psycopg` 3. Set
+- Use `psql` and Python 3.11 or later with `psycopg` 3. Run the concurrency
+  harness with `-P` so the script directory stays off the import path and
+  `concurrent.py` cannot shadow Python's standard-library `concurrent` package. Set
   `WORKOUT_AVAILABILITY_TEST_DSN` to the isolated database connection using
   local environment configuration and keep credentials out of shell history
   and artifacts.
@@ -119,7 +121,7 @@ psql "$WORKOUT_AVAILABILITY_TEST_DSN" -X -v ON_ERROR_STOP=1 -f supabase/tests/wo
 psql "$WORKOUT_AVAILABILITY_TEST_DSN" -X -v ON_ERROR_STOP=1 -f supabase/rollback/20261229020000_guard_athlete_workout_availability.sql
 psql "$WORKOUT_AVAILABILITY_TEST_DSN" -X -v ON_ERROR_STOP=1 -f supabase/tests/workout_availability/verify_undo.sql
 psql "$WORKOUT_AVAILABILITY_TEST_DSN" -X -v ON_ERROR_STOP=1 -f supabase/migrations/20261229020000_guard_athlete_workout_availability.sql
-python supabase/tests/workout_availability/concurrent.py
+python -P supabase/tests/workout_availability/concurrent.py
 ```
 
 The SQL checks rightful/foreign athletes, owning/foreign coaches, anonymous
