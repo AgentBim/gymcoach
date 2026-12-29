@@ -17,3 +17,20 @@ export async function finishPendingAthleteInvite({ token, email, claim, findAthl
   clear()
   return { athlete: result.data, error: null }
 }
+
+// A link that isn't a real invite code at all (cut off, mistyped).
+export const isBadInviteToken = error => error?.code === '22P02'
+
+// What the server's answer to claim_athlete_invite means for this person.
+// 'linked' covers "already linked": the server says so when this account has a
+// roster row, e.g. the first claim worked but its reply was lost. Only a real
+// refusal is 'rejected'; anything else (no signal, a timeout, a server fault)
+// leaves the outcome 'unknown' and must not be shown as a bad invite.
+export function claimOutcome(error) {
+  if (!error) return 'linked'
+  const message = error.message || ''
+  if (/already linked to an athlete/i.test(message)) return 'linked'
+  if (/registered as a coach/i.test(message)) return 'coach'
+  if (/invalid or already-used/i.test(message) || isBadInviteToken(error)) return 'rejected'
+  return 'unknown'
+}

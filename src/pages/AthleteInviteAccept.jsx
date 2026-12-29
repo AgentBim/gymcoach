@@ -1,76 +1,130 @@
-import { useState, useEffect } from 'react'
-import { useParams, useNavigate, Link } from 'react-router-dom'
+import { useState, useEffect, useRef } from 'react'
+import { useParams, useNavigate, Link, Navigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { AuthShell, AuthField, AuthSubmit, AuthMessage, AuthLinkButton, AuthGoogleButton, AuthDivider } from '../components/AuthShell'
-import { PENDING_INVITE_KEY } from '../lib/athleteInvite'
+import { useAthleteAuth } from '../hooks/useAthleteAuth'
+import { PENDING_INVITE_KEY, claimOutcome, isBadInviteToken } from '../lib/athleteInvite'
 import { signInWithGoogle, googleErrorMessage } from '../lib/oauth'
+
+// Gym signal can leave a request hanging forever; give up and offer Retry.
+const REQUEST_LIMIT = 12000
+async function withLimit(run) {
+  const controller = new AbortController()
+  let timer
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => { controller.abort(); reject(new Error('Timed out')) }, REQUEST_LIMIT)
+  })
+  try { return await Promise.race([run(controller.signal), expired]) }
+  catch (error) { return { data: null, athlete: null, error } }
+  finally { clearTimeout(timer) }
+}
+
+function forgetPendingInvite(token) {
+  try { if (localStorage.getItem(PENDING_INVITE_KEY) === token) localStorage.removeItem(PENDING_INVITE_KEY) } catch { /* Storage may be unavailable. */ }
+}
 
 export default function AthleteInviteAccept() {
   const { token } = useParams()
   const navigate = useNavigate()
-  const [athlete, setAthlete] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [notFound, setNotFound] = useState(false)
-  const [wrongPortal, setWrongPortal] = useState(false)
+  const { athlete: portalAthlete, refreshAthlete } = useAthleteAuth()
+  const [invite, setInvite] = useState(null)
+  // loading | form | confirm | linked (claimed, opening the portal) |
+  // linkedRetry (claimed, portal not reachable) | retry (outcome unknown) |
+  // coach | notFound
+  const [phase, setPhase] = useState('loading')
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  const [needsConfirmation, setNeedsConfirmation] = useState(false)
   const [googling, setGoogling] = useState(false)
 
-  useEffect(() => { init() }, [token])
+  // Only the newest run may change the screen, and a press while one is
+  // already running does nothing.
+  const run = useRef(0)
+  const busy = useRef(false)
+
+  useEffect(() => {
+    init()
+    // Back from Google's page can restore this one exactly as it was left,
+    // mid-press. Start over, which also picks up a session made meanwhile.
+    const restored = event => {
+      if (!event.persisted) return
+      busy.current = false
+      setGoogling(false)
+      init()
+    }
+    window.addEventListener('pageshow', restored)
+    return () => { run.current++; window.removeEventListener('pageshow', restored) }
+  }, [token])
 
   async function init() {
+    const id = ++run.current
+    setPhase('loading')
     // If this load already has a live session, we most likely arrived via
     // the signUp() email-confirmation redirect (set to land back on this
-    // same URL) rather than a cold anonymous visit. Finish the claim right
-    // here instead of showing the form again — this doesn't depend on
-    // localStorage surviving the redirect, which breaks whenever the
-    // confirmation link opens in a different browser/app than where
-    // signup started (very common with mobile mail clients), the actual
+    // same URL) or back from Google, rather than a cold anonymous visit.
+    // Finish the claim right here instead of showing the form again — this
+    // doesn't depend on localStorage surviving the redirect, which breaks
+    // whenever the confirmation link opens in a different browser/app than
+    // where signup started (very common with mobile mail clients), the actual
     // cause of a real athlete ending up with a working login but no link
     // to their roster row.
     const { data: { session } } = await supabase.auth.getSession()
-    if (session) {
-      const { error: claimError } = await supabase.rpc('claim_athlete_invite', { p_invite_token: token, p_email: session.user.email })
-      const { data: athleteRow } = await supabase.from('athletes').select('id').eq('user_id', session.user.id).single()
-      if (athleteRow) { navigate('/athlete'); return }
-      if (/registered as a coach/i.test(claimError?.message || '')) {
-        setWrongPortal(true)
-        setLoading(false)
-        return
-      }
-      // Claim failed and this session isn't linked to any athlete row —
-      // genuinely invalid/expired/already-used-by-someone-else link.
-      setNotFound(true)
-      setLoading(false)
-      return
-    }
-
-    fetchInvite()
+    if (id !== run.current) return
+    if (session) await link(session.user.email, id)
+    else await fetchInvite(id)
   }
 
-  async function fetchInvite() {
+  async function link(accountEmail, id) {
+    const { error: claimError } = await withLimit(signal => supabase.rpc('claim_athlete_invite', { p_invite_token: token, p_email: accountEmail }).abortSignal(signal))
+    const outcome = claimOutcome(claimError)
+    if (outcome === 'linked') forgetPendingInvite(token)
+    if (id !== run.current) return
+    if (outcome === 'coach') { setPhase('coach'); return }
+    if (outcome === 'linked') { await openPortal(id); return }
+    // Rejected, or no answer came back. Either way this person may already be
+    // linked (their own used invite, or a claim whose reply was lost), and
+    // only their profile can tell.
+    const { athlete, error } = await withLimit(refreshAthlete)
+    if (id !== run.current || athlete) return
+    setPhase(outcome === 'rejected' && !error ? 'notFound' : 'retry')
+  }
+
+  // The account is linked. The portal guard still holds the "no athlete"
+  // answer from before the claim, so replace it before going there; the
+  // redirect below happens once the provider has the profile.
+  async function openPortal(id = ++run.current) {
+    setPhase('linked')
+    const { athlete } = await withLimit(refreshAthlete)
+    if (id === run.current && !athlete) setPhase('linkedRetry')
+  }
+
+  async function fetchInvite(id) {
     // A raw table select here would silently return nothing: RLS on
     // `athletes` only allows authenticated reads, and this page is
     // necessarily hit by an anonymous, not-yet-signed-up visitor. Route
     // through the same anon-safe RPC pattern as the rest of the app's
     // pre-signup flows instead.
-    const { data } = await supabase.rpc('get_athlete_invite', { p_invite_token: token })
-    const invite = data?.[0]
-
-    if (!invite) { setNotFound(true); setLoading(false); return }
-    setAthlete(invite)
-    setLoading(false)
+    const { data, error: lookupError } = await withLimit(signal => supabase.rpc('get_athlete_invite', { p_invite_token: token }).abortSignal(signal))
+    if (id !== run.current) return
+    if (lookupError && !isBadInviteToken(lookupError)) { setPhase('retry'); return }
+    if (!data?.[0]) { setPhase('notFound'); return }
+    setInvite(data[0])
+    setPhase('form')
   }
 
   async function handleSubmit(e) {
     e.preventDefault()
+    if (busy.current) return
+    busy.current = true
     setError('')
     setSubmitting(true)
+    try { await createLogin() }
+    finally { busy.current = false; setSubmitting(false) }
+  }
 
+  async function createLogin() {
     const { data, error: signUpError } = await supabase.auth.signUp({
       email, password,
       options: {
@@ -97,7 +151,6 @@ export default function AthleteInviteAccept() {
 
     if (signUpError && !alreadyRegistered) {
       setError(signUpError.message)
-      setSubmitting(false)
       return
     }
 
@@ -107,50 +160,83 @@ export default function AthleteInviteAccept() {
       const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({ email, password })
       if (signInError) {
         setError('An account already exists for this email — likely from an earlier attempt. If this is yours, double-check the password, or ask your coach for a new invite link.')
-        setSubmitting(false)
         return
       }
       session = signInData.session
     }
 
     if (session) {
-      const { error: claimError } = await supabase.rpc('claim_athlete_invite', { p_invite_token: token, p_email: email })
-      if (claimError) {
-        setError(claimError.message)
-        setSubmitting(false)
-        return
-      }
-      navigate('/athlete')
+      await link(session.user.email, ++run.current)
     } else {
       // Email confirmation required before a session exists — finish the
       // claim once they come back and log in.
-      localStorage.setItem(PENDING_INVITE_KEY, token)
-      setNeedsConfirmation(true)
+      try { localStorage.setItem(PENDING_INVITE_KEY, token) } catch { /* The emailed link finishes the claim too. */ }
+      setPhase('confirm')
     }
-    setSubmitting(false)
   }
 
   // Back from Google, init() sees the session and claims the invite itself.
   async function handleGoogle() {
+    if (busy.current) return
+    busy.current = true
     setError(''); setGoogling(true)
     const { error } = await signInWithGoogle(`/athlete/invite/${token}`)
-    if (error) { setError(googleErrorMessage(error)); setGoogling(false) }
+    if (error) { setError(googleErrorMessage(error)); setGoogling(false); busy.current = false }
   }
 
-  if (loading) return (
+  async function signOutAndReopen() {
+    if (busy.current) return
+    busy.current = true
+    await supabase.auth.signOut()
+    busy.current = false
+    init()
+  }
+
+  // Signed in with a linked profile: the invite has done its job. Replace it
+  // in the history so Back never returns to a used invite. The screen stays up
+  // until the portal takes over, so there is no blank moment.
+  if (portalAthlete || phase === 'linked') return (
+    <AuthShell side="athlete" eyebrow="Invite" title="You’re in" subtitle="Your account is linked to your coach.">
+      <AuthMessage tone="info">Opening your training…</AuthMessage>
+      {portalAthlete && <Navigate to="/athlete" replace />}
+    </AuthShell>
+  )
+
+  if (phase === 'loading') return (
     <AuthShell side="athlete" eyebrow="Invite" title="One moment">
       <AuthMessage tone="info">Loading your invite…</AuthMessage>
     </AuthShell>
   )
 
-  if (wrongPortal) return (
-    <AuthShell side="athlete" eyebrow="Invite" title="You’re signed in as a coach">
-      <AuthMessage>Your coach profile hasn’t changed. Sign out and reopen this invite using your athlete account.</AuthMessage>
-      <AuthLinkButton onClick={async () => { await supabase.auth.signOut(); window.location.reload() }}>Sign out and reopen invite</AuthLinkButton>
+  if (phase === 'linkedRetry') return (
+    <AuthShell side="athlete" eyebrow="Invite" title="You’re in" subtitle="Your account is linked to your coach."
+      footer={<>Still not loading? <Link to="/athlete/login" style={{ color: 'var(--ac)', fontWeight: 600 }}>Log in →</Link></>}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <AuthMessage tone="info">Your training hasn’t loaded yet. Check your signal, then retry. You don’t need to sign up again.</AuthMessage>
+        <AuthLinkButton onClick={() => openPortal()}>Retry</AuthLinkButton>
+      </div>
     </AuthShell>
   )
 
-  if (notFound) return (
+  if (phase === 'retry') return (
+    <AuthShell side="athlete" eyebrow="Invite" title="Couldn’t check your invite">
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <AuthMessage tone="info">This is usually a weak signal. Retry to pick up where you left off.</AuthMessage>
+        <AuthLinkButton onClick={init}>Retry</AuthLinkButton>
+      </div>
+    </AuthShell>
+  )
+
+  if (phase === 'coach') return (
+    <AuthShell side="athlete" eyebrow="Invite" title="You’re signed in as a coach">
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <AuthMessage>Your coach profile hasn’t changed. Sign out and reopen this invite using your athlete account.</AuthMessage>
+        <AuthLinkButton onClick={signOutAndReopen}>Sign out and reopen invite</AuthLinkButton>
+      </div>
+    </AuthShell>
+  )
+
+  if (phase === 'notFound') return (
     <AuthShell side="athlete" eyebrow="Invite" title="Invite not found" subtitle="This link is invalid or has already been used. Ask your coach for a new one."
       footer={<Link to="/athlete/login" style={{ color: 'var(--ac)', fontWeight: 600 }}>Already have a login? Log in →</Link>}>
       <span />
@@ -158,9 +244,9 @@ export default function AthleteInviteAccept() {
   )
 
   return (
-    <AuthShell side="athlete" eyebrow="Invite" title={`Welcome, ${athlete.full_name.split(' ')[0]}`} subtitle="Set up your portal login to see your workouts and keep your streak."
-      footer={!needsConfirmation && <>Already set up? <Link to="/athlete/login" style={{ color: 'var(--ac)', fontWeight: 600 }}>Log in →</Link></>}>
-      {needsConfirmation ? (
+    <AuthShell side="athlete" eyebrow="Invite" title={`Welcome, ${invite.full_name.split(' ')[0]}`} subtitle="Set up your portal login to see your workouts and keep your streak."
+      footer={phase !== 'confirm' && <>Already set up? <Link to="/athlete/login" style={{ color: 'var(--ac)', fontWeight: 600 }}>Log in →</Link></>}>
+      {phase === 'confirm' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <AuthMessage tone="ok">Check your email to confirm your account, then come back and log in to finish setup.</AuthMessage>
           <AuthLinkButton onClick={() => navigate('/athlete/login')}>Go to log in</AuthLinkButton>
