@@ -3,6 +3,7 @@ import { supabase } from '../../lib/supabase'
 import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { feelOf } from '../../lib/feel'
 import { dayLabel } from '../../lib/dates'
+import { loggedWorkoutName } from '../../lib/workoutCompletion'
 import { Avatar, Button, Chip, Icon, Label } from '../../components/ui'
 
 const QUICK = ['On it, starting soon', "Can't today, can we move it?", 'Quick question']
@@ -64,7 +65,7 @@ export default function AthleteCoach() {
             const feel = feelOf(f.emoji_rating)
             node = (
               <div style={{ alignSelf: 'flex-end', maxWidth: '86%', padding: '12px 14px', borderRadius: 14, border: '1px solid var(--br2)', background: 'var(--s2)' }}>
-                <Label style={{ marginBottom: 6 }}>You logged {f.workouts?.name || 'a workout'}</Label>
+                <Label style={{ marginBottom: 6 }}>You logged {loggedWorkoutName(f, 'a workout')}</Label>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: f.notes ? 6 : 0 }}>{feel && <Chip tone={feel.tone}>{feel.label}</Chip>}{f.rpe && <Chip tone="text" mono>RPE {f.rpe}</Chip>}</div>
                 {f.notes && <div style={{ fontSize: 14, color: 'var(--mu2)', lineHeight: 1.5 }}>"{f.notes}"</div>}
               </div>
