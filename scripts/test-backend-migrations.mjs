@@ -15,6 +15,11 @@ async function login(id) {
 
 try {
   await db.exec(await read('./media/fixtures/baseline.sql'))
+  // Model the production index that predates the checked-in migrations.
+  await db.exec(`
+    create unique index workout_feedback_assignment_once_key
+      on public.workout_feedback (assignment_id) where assignment_id is not null;
+  `)
   // The inspected fixture already includes 0001's policy state; replay those
   // policies from source. PGlite models Supabase auth and the cron entrypoint.
   const first = await read('../supabase/migrations/0001_athlete_streaks.sql')
