@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useMemo } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { computeBestStreak, isDueOnDate, resolveDay, todayLocal } from '../lib/streaks'
 import { computeStreaks } from '../lib/streakData'
-import { loadAthleteMessages, loadAthletePortal } from '../lib/athleteDataLoad'
+import { loadAthleteMessages, loadAthletePortal, loadProblem, requireSession, RETRY_MS } from '../lib/athleteDataLoad'
 import { useCollectionLoad } from './useCollectionLoad'
 
 const PortalContext = createContext(null)
@@ -10,6 +10,7 @@ const PortalContext = createContext(null)
 export function AthletePortalProvider({ athlete, children }) {
   const athleteId = athlete?.id
   const load = useCallback(async signal => {
+    await requireSession(supabase)
     const raw = await loadAthletePortal(supabase, athleteId, signal)
     const athleteRow = raw.athlete
     const startedOn = athleteRow.program_started_on
@@ -50,21 +51,41 @@ export function AthletePortalProvider({ athlete, children }) {
   const messaging = useCollectionLoad(athleteId, loadMessages, null)
   const { reload: reloadTraining } = result
   const { reload: reloadMessages } = messaging
-  const reload = useCallback(() => {
+  // The phone has said it lost signal. Only a load that works clears this, so a
+  // phone that is wrong about it can't keep the athlete from sending.
+  const [signalLost, setSignalLost] = useState(false)
+  const reload = useCallback(async () => {
     void reloadMessages()
-    return reloadTraining()
+    const loaded = await reloadTraining()
+    if (loaded) setSignalLost(false)
+    return loaded
   }, [reloadTraining, reloadMessages])
+  // Workouts opened since signing in, for useOpenWorkout.
+  const openWorkouts = useRef(new Map()).current
   useEffect(() => {
     const refresh = () => { reload() }
     const timer = setInterval(refresh, 60000)
     window.addEventListener('focus', refresh)
     window.addEventListener('online', refresh)
-    return () => { clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', refresh) }
+    const lost = () => { setSignalLost(true); reload() }
+    window.addEventListener('offline', lost)
+    return () => {
+      clearInterval(timer); window.removeEventListener('focus', refresh)
+      window.removeEventListener('online', refresh); window.removeEventListener('offline', lost)
+    }
   }, [reload])
 
-  const { data, loading, refreshing, error, hasData } = result
+  const { data, loading, refreshing, error, failed, hasData } = result
+  const problem = signalLost && !failed?.denied ? 'offline' : loadProblem(failed)
+  // Weak signal often comes back without the phone saying so.
+  const retrying = !!problem && problem !== 'denied' && hasData && !refreshing
+  useEffect(() => {
+    if (!retrying) return
+    const timer = setInterval(() => { if (!document.hidden) reload() }, RETRY_MS)
+    return () => clearInterval(timer)
+  }, [retrying, reload])
   const value = useMemo(() => {
-    const common = { loading, refreshing, error, hasData, ready: hasData && !error && !refreshing, athlete, today: data?.today || todayLocal(), refresh: reload }
+    const common = { loading, refreshing, error, failed, problem, hasData, ready: hasData && !problem && !refreshing, openWorkouts, athlete, today: data?.today || todayLocal(), refresh: reload }
     if (!data) return common
     const { messages = [], requests = [], coachName = 'Your coach', thread } = messaging.data || {}
     const readAt = thread?.athlete_read_at ? new Date(thread.athlete_read_at).getTime() : 0
@@ -75,7 +96,7 @@ export function AthletePortalProvider({ athlete, children }) {
       return { ...d, workout: w || null, name: w?.name || '' }
     }
     return { ...common, ...data, planFor, messages, requests, coachName, coachUnread, messagingError: messaging.error, messagingReady: messaging.hasData && !messaging.error, reloadMessages }
-  }, [data, loading, refreshing, error, hasData, athlete, reload, messaging.data, messaging.error, messaging.hasData, reloadMessages])
+  }, [data, loading, refreshing, error, failed, problem, hasData, openWorkouts, athlete, reload, messaging.data, messaging.error, messaging.hasData, reloadMessages])
 
   return <PortalContext.Provider value={value}>{children}</PortalContext.Provider>
 }

@@ -9,6 +9,10 @@
 .workout-progress { height:4px; background:var(--br); margin:10px -14px 0; }
 .workout-progress>div { height:100%; background:var(--ac); transition:width .2s; }
 .workout-draft-status { font-size:12px; line-height:1.5; color:var(--mu2); margin:0 0 14px; }
+.workout-offline { color:#E7A23E; font-weight:600; }
+/* Two lines, so the set buttons stay put when this text changes. */
+.workout-session-body .workout-draft-status { margin-bottom:8px; }
+.workout-session-body .workout-draft-status p:first-child { min-height:3em; }
 .workout-session-notice { border:1px solid var(--br2); border-radius:14px; padding:16px; margin-bottom:16px; background:var(--s2); font-size:14px; line-height:1.5; }
 .workout-session-notice button { margin-top:12px; }
 .workout-session-notice.is-coach-update { border-color:rgba(231,162,62,.4); background:rgba(231,162,62,.08); scroll-margin-top:90px; }

@@ -21,9 +21,11 @@ export function WorkoutLoadState({ loading, error, unavailable, reload }) {
   </div>
 }
 
-export function DraftStatus({ draft }) {
+// Nothing here may say sets are safe on the phone when they are not stored there.
+export function DraftStatus({ draft, problem }) {
+  const stored = draft.storageStatus === 'device'
   return <div className="workout-draft-status"><p role="status">
-    {draft.storageStatus === 'device' ? 'Progress saved on this device. Sent to your coach when you finish.' : draft.storageStatus === 'session' ? 'Device storage is unavailable. Progress is saved for this tab only; keep it open until you send.' : 'Progress cannot be saved on this device. Keep this tab open until you send.'}
+    {stored && problem === 'offline' ? 'You’re offline. Your sets are kept on this phone. Leave this page open, and send when signal is back.' : stored && problem === 'other' ? 'ChalkUP couldn’t check for updates. Your sets are kept on this phone. Trying again.' : stored ? 'Progress saved on this device. Sent to your coach when you finish.' : draft.storageStatus === 'session' ? 'Device storage is unavailable. Progress is saved for this tab only; keep it open until you send.' : 'Progress cannot be saved on this device. Keep this tab open until you send.'}
     {draft.externalUpdate && ' Progress was updated in another tab.'}
   </p>{draft.storageError && <p role="alert">{draft.storageError}</p>}</div>
 }

@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), owner: 'first-user' }))
+const api = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), auth: { getSession: async () => ({ data: { session: {} } }) }, owner: 'first-user' }))
 vi.mock('../../lib/supabase', () => ({ supabase: api }))
 vi.mock('../useAuth', () => ({ useAuth: () => ({ user: { id: api.owner } }) }))
 vi.mock('../useAthleteAuth', () => ({ useAthleteAuth: () => ({ athlete: { id: 'athlete-a', active_program_id: null, program_started_on: null } }) }))

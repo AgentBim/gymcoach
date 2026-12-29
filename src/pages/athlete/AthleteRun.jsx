@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { useAthletePortal } from '../../hooks/useAthletePortal'
-import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
+import { useOpenWorkout } from '../../hooks/useOpenWorkout'
 import { useRunDraft } from '../../hooks/useRunDraft'
 import { useDeadlineTimer } from '../../hooks/useDeadlineTimer'
 import { useCoachUpdate } from '../../hooks/useCoachUpdate'
@@ -23,8 +23,8 @@ export default function AthleteRun() {
 
 function WorkoutRunner({ workoutId, date, p }) {
   const navigate = useNavigate()
-  const preview = useWorkoutPreview(workoutId)
-  const { workout, exercises, prehabExercises, ready } = preview
+  const preview = useOpenWorkout(workoutId, p)
+  const { workout, exercises, prehabExercises, problem } = preview
   const items = useMemo(() => runItems(exercises, prehabExercises), [exercises, prehabExercises])
   const draft = useRunDraft(p.athlete.id, date, workoutId)
   const { setState } = draft
@@ -46,7 +46,8 @@ function WorkoutRunner({ workoutId, date, p }) {
   const openKey = items.some(it => it.key === focus) ? focus : current?.key
   const t = runTotals(items, state.done)
   const allDone = t.totalSets > 0 && t.doneSets === t.totalSets
-  const blocked = !ready || !!p.error || changed || !!state.pendingSubmission
+  // Losing signal never stops ticking; only sending waits for it.
+  const blocked = problem === 'denied' || changed || !!state.pendingSubmission
   // Not while a submission is unconfirmed: it may have been delivered as it was.
   const markOf = it => !changed && count(it) < it.sets ? state.coachUpdate?.marks[it.key] : null
 
@@ -111,7 +112,7 @@ function WorkoutRunner({ workoutId, date, p }) {
         <Link to="/athlete" aria-label="Save and leave workout" className="workout-session-leave"><Icon name="back" size={22} /></Link>
         <div style={{ flex: 1, minWidth: 0 }}>
           <h1 style={{ fontSize: 17, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{workout.name}</h1>
-          <div style={{ fontSize: 12, color: 'var(--mu2)' }}>{date === p.today ? 'Today' : date}{p.program ? ` · ${p.program.name}` : ''}</div>
+          <div style={{ fontSize: 12, color: 'var(--mu2)' }}>{problem === 'offline' ? <strong className="workout-offline">Offline{draft.storageStatus === 'device' ? ' · sets kept' : ''}</strong> : <>{date === p.today ? 'Today' : date}{p.program ? ` · ${p.program.name}` : ''}</>}</div>
         </div>
         <span style={{ fontFamily: 'var(--mono)', fontSize: 12.5, color: 'var(--mu2)' }}>{t.doneSets} / {t.totalSets} sets</span>
       </div>
@@ -119,9 +120,9 @@ function WorkoutRunner({ workoutId, date, p }) {
     </header>
     <div className="workout-sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
     <main className="workout-session-body" style={{ paddingBottom: rest.active ? 250 : 180 }}>
-      <DraftStatus draft={draft} />
+      <DraftStatus draft={draft} problem={problem} />
       {state.pendingSubmission && <div className="workout-session-notice" role="status">Your saved submission is awaiting confirmation. Confirm delivery before changing or restarting this workout.{changed && ' Your coach has changed the workout since. If the submission did not arrive, you will keep your sets for the exercises that stayed the same.'}<br /><Button onClick={() => navigate(`/athlete/finish/${workoutId}?date=${date}`)}>Review saved submission</Button></div>}
-      {preview.error && <div className="workout-session-notice" role="alert">Could not refresh the full workout. Your last loaded workout is shown. Retry before marking sets or sending.<br /><Button onClick={preview.reload}>Retry workout</Button></div>}
+      {preview.failed && problem === 'denied' && p.problem !== 'denied' && <div className="workout-session-notice" role="alert">You may no longer have access to this workout. Your sets are kept. Try again, or ask your coach.<br /><Button onClick={preview.reload}>Retry workout</Button></div>}
       {!changed && <CoachUpdateNotice update={state.coachUpdate} onDismiss={() => { focusTarget.current = openKey || 'finish'; setState(s => ({ ...s, coachUpdate: s.coachUpdate && { ...s.coachUpdate, seen: true } })) }} />}
       {!items.length && <WorkoutLoadState />}
       {items.map((it, i) => {

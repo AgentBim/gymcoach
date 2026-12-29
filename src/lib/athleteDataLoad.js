@@ -5,10 +5,32 @@ import { readAllRows } from './readAllRows'
 
 const META = 'id, name, archived_at, workout_exercises(id), workout_prehab(id)'
 
+// How often to look for signal again after a failed refresh.
+export const RETRY_MS = 10000
+
+// Replies that mean the server would not accept this login.
+const REFUSED = /^(42501|PGRST30[123])$/
+
+// Why a load failed: 'offline' if the server never answered, 'denied' if it
+// answered that this person may not see it, otherwise 'other'.
+export function loadProblem(error) {
+  if (!error) return null
+  if (error.denied) return 'denied'
+  return error.offline || (error.cause && !error.cause.code) ? 'offline' : 'other'
+}
+
+// With an expired login and no signal to renew it, supabase-js sends requests
+// as a stranger, who is shown nothing. That would look like lost access.
+export async function requireSession(client) {
+  const { data } = await client.auth.getSession()
+  if (!data.session) throw Object.assign(new Error('Couldn’t check your login. Check your connection and try again.'), { offline: true })
+}
+
 function resultData(result, label) {
   if (result.error) {
     const error = new Error(`Couldn’t load ${label}. Check your connection and try again.`)
     error.cause = result.error
+    error.denied = REFUSED.test(result.error.code || '')
     throw error
   }
   return result.data
@@ -47,7 +69,7 @@ export async function loadWorkoutPreview(client, workoutId, hydrate, signal) {
 export async function loadAthletePortal(client, athleteId, signal) {
   const athlete = resultData(await client.from('athletes').select(ATHLETE_PORTAL_PROFILE)
     .eq('id', athleteId).maybeSingle().abortSignal(signal), 'your athlete profile')
-  if (!athlete) throw new Error('Your athlete profile is unavailable. Sign in again or ask your coach to check your access.')
+  if (!athlete) throw Object.assign(new Error('Your athlete profile is unavailable. Sign in again or ask your coach to check your access.'), { denied: true })
   const programId = athlete.active_program_id
   const [programResult, daysResult, overridesResult, feedbackResult, assignmentsResult] = await Promise.all([
     programId ? client.from('programs').select('id, name, duration_weeks').eq('id', programId).maybeSingle().abortSignal(signal) : { data: null },
