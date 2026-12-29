@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url'
 
 // Run only on the RTX 3070 against a newly initialized disposable cluster.
 // PGSERVICE, PGHOSTADDR, credentials and cloud project selectors are avoided.
-const [port, ...optionalDraftMigrations] = process.argv.slice(2)
+const [port, ...draftFiles] = process.argv.slice(2)
+const availabilityUndo = draftFiles.find(file => file.startsWith('--availability-undo='))?.slice('--availability-undo='.length)
+const optionalDraftMigrations = draftFiles.filter(file => !file.startsWith('--availability-undo='))
 if (!/^[1-9]\d{3,4}$/.test(port ?? '') || Number(port) > 65535
   || process.env.CHALKUP_3070_DISPOSABLE !== 'yes') {
   throw new Error('Use the isolated RTX 3070 cluster and pass its loopback port. See README.md.')
@@ -17,7 +19,7 @@ for (const key of ['PGSERVICE', 'PGSERVICEFILE', 'PGHOSTADDR', 'PGPASSWORD', 'PG
 
 const psql = (args, app = 'program-runs-validator') => spawn('psql', [
   '-X', '-w', '-h', '127.0.0.1', '-p', port, '-U', 'postgres', '-d', 'chalkup_program_runs_test',
-  '-v', 'ON_ERROR_STOP=1', ...args,
+  '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose', ...args,
 ], { env: { ...env, PGAPPNAME: app } })
 
 function start(args, app) {
@@ -56,7 +58,7 @@ function before(sql, marker) {
 }
 
 async function baseline() {
-  const [media, recursion, cleanup, overrides, options, messaging, completion, snapshots, moves, roster] = await Promise.all([
+  const [media, recursion, cleanup, overrides, options, messaging, completion, snapshots, moves, roster, archive, bulk, workoutSave] = await Promise.all([
     read('scripts/media/fixtures/baseline.sql'),
     source('0006_fix_program_days_workout_assignments_rls_recursion.sql'),
     source('0009_lock_generated_workout_cleanup.sql'),
@@ -64,7 +66,8 @@ async function baseline() {
     source('0014_messaging.sql'), source('20261129222608_athlete_completion_snapshots.sql'),
     source('20261129225024_guard_completion_snapshot_inserts.sql'),
     source('20261227010000_repair_messaging_and_schedule_moves.sql'),
-    source('20261227010100_atomic_coach_assignments.sql'),
+    source('20261227010100_atomic_coach_assignments.sql'), source('0011_plan_actions.sql'),
+    source('0010_bulk_delete.sql'), source('20261210060349_preserve_unchanged_workout_rows.sql'),
   ])
   const cleanupReference = 'and not exists (select 1 from public.workout_assignments wa where wa.workout_id = w.id)'
   const cleanupBody = name => fn(cleanup, name).replace(cleanupReference,
@@ -87,7 +90,8 @@ async function baseline() {
   fn(options, 'save_program_with_options'), fn(overrides, 'submit_athlete_workout_feedback'),
   fn(overrides, 'set_athlete_day_overrides'), fn(overrides, 'reset_athlete_day_overrides'),
   fn(messaging, 'create_schedule_request'), fn(moves, 'resolve_schedule_request'), fn(moves, 'schedule_cell_for_date'),
-  fn(roster, 'assign_program_roster'), fn(completion, 'submit_athlete_workout_feedback_v2'), snapshots,
+  fn(roster, 'assign_program_roster'), fn(roster, 'assign_workout_roster'), fn(archive, 'archive_workouts'),
+  fn(bulk, 'delete_workouts'), fn(workoutSave, 'save_workout'), fn(completion, 'submit_athlete_workout_feedback_v2'), snapshots,
   `revoke execute on function public.submit_athlete_workout_feedback(uuid,text,integer,text,integer,date),
     public.submit_athlete_workout_feedback_v2(uuid,uuid,jsonb,text,integer,text,date) from public, anon;
    grant execute on function public.submit_athlete_workout_feedback(uuid,text,integer,text,integer,date),
@@ -103,27 +107,32 @@ async function waitFor(predicate, label) {
   throw new Error(label)
 }
 
-async function race(name, firstSql, secondSql, winner, loser) {
-  const auth = `set statement_timeout = '15s'; set role authenticated;
-    select set_config('request.jwt.claim.sub', run_test.id(1)::text, false);`
+async function race(name, firstSql, secondSql, winner, loser, {
+  firstActor = 1, secondActor = 1, secondOutput, sameReceipt = false, holdForTimeout = false,
+} = {}) {
+  const auth = actor => `set statement_timeout = '15s'; set role authenticated;
+    select set_config('request.jwt.claim.sub', run_test.id(${actor})::text, false);`
   const first = start(['-qAt'], `program-runs-${name}-first`)
   let second
   try {
-    first.child.stdin.write(`begin; ${auth}\n${firstSql};\n\\echo WINNER_HELD\n`)
+    first.child.stdin.write(`begin; ${auth(firstActor)}\n${firstSql};\n\\echo WINNER_HELD\n`)
     await waitFor(() => first.output().includes('WINNER_HELD'), `First transaction failed: ${first.output()}`)
     second = start(['-qAt'], `program-runs-${name}-second`)
-    second.child.stdin.end(`${auth}\n${secondSql};\n`)
+    second.child.stdin.end(`${auth(secondActor)}\n${secondSql};\n`)
     await waitFor(async () => (await run(['-qAt', '-c', `
       select exists (select 1 from pg_stat_activity waiter, pg_stat_activity holder
       where waiter.application_name = 'program-runs-${name}-second' and holder.application_name = 'program-runs-${name}-first'
-        and holder.pid = any(pg_blocking_pids(waiter.pid)))`])) === 't', 'Second transaction did not wait for the first')
+        and waiter.wait_event = 'advisory' and holder.pid = any(pg_blocking_pids(waiter.pid)))`])) === 't',
+      `Second transaction did not wait for the advisory lock: ${name}`)
+    if (holdForTimeout) await second.result
     first.child.stdin.end('commit;\n')
     const a = await first.result
     const b = await second.result
     if (a.code !== 0 || !a.stdout.includes(winner) || (loser ? b.code === 0 || !b.stderr.includes(loser) : b.code !== 0)) {
       throw new Error(`Unexpected concurrent results\n${a.stdout}${a.stderr}\n${b.stdout}${b.stderr}`)
     }
-    if (!loser && a.stdout.split('\n').find(s => s.startsWith('{')) !== b.stdout.split('\n').find(s => s.startsWith('{'))) {
+    if (secondOutput && !b.stdout.includes(secondOutput)) throw new Error(b.stdout + b.stderr)
+    if (sameReceipt && a.stdout.split('\n').find(s => s.startsWith('{')) !== b.stdout.split('\n').find(s => s.startsWith('{'))) {
       throw new Error('Retry returned a different response')
     }
   } finally {
@@ -133,18 +142,110 @@ async function race(name, firstSql, secondSql, winner, loser) {
   }
 }
 
+async function availabilityRaces(gate, base) {
+  let fixture = base
+  for (const generated of [false, true]) {
+    for (const operation of ['save', 'delete', 'archive', 'restore']) {
+      for (const coachFirst of [false, true]) {
+        fixture += 10
+        await run(['-qAt', '-c', `select run_test.availability_fixture(${fixture}, ${generated}, '${operation}')`])
+        const workout = `run_test.id(${fixture + 3})`
+        const program = `run_test.id(${fixture + 2})`
+        const day = 'public.program_run_business_date()'
+        const coachSql = {
+          save: `select public.save_program_with_options(${program}, 'Changed', null, 2, '[]', '[]', ${day}, 'now', 'keep')`,
+          delete: `select public.delete_program(${program})`,
+          archive: `update public.workouts set archived_at = clock_timestamp() where id = ${workout}`,
+          restore: `update public.workouts set archived_at = null where id = ${workout}`,
+        }[operation]
+        const deny = coachFirst && operation === 'save'
+        const send = `select public.submit_athlete_workout_feedback(${workout}, p_completed_date => ${day})`
+        const name = `${gate}-${generated ? 'generated' : 'hand'}-${operation}-${coachFirst ? 'coach' : 'athlete'}`
+        const athleteActor = fixture + 1
+        if (coachFirst) await race(name, coachSql, send, '', deny ? 'Workout is no longer available' : null, { secondActor: athleteActor })
+        else await race(name, send, coachSql, '', null, { firstActor: athleteActor })
+        await run(['-qAt', '-c', `select run_test.ok((select count(*) from public.workout_feedback where workout_id = ${workout}) = ${deny ? 0 : 1}, 'winner preserved in ${name}')`])
+      }
+    }
+  }
+
+  fixture += 10
+  await run(['-qAt', '-c', `select run_test.availability_fixture(${fixture}, false, 'assignment')`])
+  const workout = `run_test.id(${fixture + 3})`
+  const athlete = `run_test.id(${fixture})`
+  const assignmentAccess = `select public.program_run_feedback_allowed(${athlete}, ${workout}, public.program_run_business_date())`
+  const restore = `update public.workouts set archived_at = null where id = ${workout}`
+  await race(`${gate}-assignment-restore-denied-first`, assignmentAccess, restore, '\nf', null, { firstActor: fixture + 1 })
+  const archive = `update public.workouts set archived_at = clock_timestamp() where id = ${workout}`
+  await run(['-qAt', '-c', archive])
+  await race(`${gate}-assignment-restore-first`, restore, assignmentAccess, '', null, { secondActor: fixture + 1, secondOutput: '\nt' })
+  const holdLock = 'select pg_advisory_xact_lock(1944939549, 290400)'
+  await race(`${gate}-writer-timeout`, holdLock, archive, '', '55P03', { holdForTimeout: true })
+  await race(`${gate}-reader-timeout`, holdLock, assignmentAccess, '', '55P03', { secondActor: fixture + 1, holdForTimeout: true })
+  await run(['-qAt', '-c', `update public.workout_assignments set revoked_at = clock_timestamp() where workout_id = ${workout};
+    set role authenticated; select set_config('request.jwt.claim.sub',run_test.id(${fixture + 1})::text,false);
+    select run_test.ok(not (${assignmentAccess}), 'restoring the workout does not restore a revoked assignment')`])
+
+  fixture += 10
+  await run(['-qAt', '-c', `select run_test.availability_fixture(${fixture}, false, 'override');
+    set role authenticated; select set_config('request.jwt.claim.sub',run_test.id(${fixture + 1})::text,false);
+    select public.submit_athlete_workout_feedback(run_test.id(${fixture + 3}), p_completed_date => public.program_run_business_date() - 1);
+    select run_test.ok(public.program_run_feedback_allowed(run_test.id(${fixture}),run_test.id(${fixture + 3}),public.program_run_business_date()) = ${gate === 'gated'},
+      'archived off-day override follows legacy entitlement until first release')`])
+  fixture += 10
+  await run(['-qAt', '-c', `select run_test.availability_fixture(${fixture}, false, 'offday');
+    set role authenticated; select set_config('request.jwt.claim.sub',run_test.id(${fixture + 1})::text,false);
+    select run_test.ok(public.program_run_feedback_allowed(run_test.id(${fixture}),run_test.id(${fixture + 3}),public.program_run_business_date()) = ${gate === 'gated'},
+      'archived off-day program follows legacy entitlement until first release')`])
+  const offDaySend = `set role authenticated; select set_config('request.jwt.claim.sub',run_test.id(${fixture + 1})::text,false);
+    select public.submit_athlete_workout_feedback(run_test.id(${fixture + 3}), p_completed_date => public.program_run_business_date())`
+  if (gate === 'gated') await run(['-qAt', '-c', offDaySend])
+  else await expectFailure(['-qAt', '-c', offDaySend], 'Workout is no longer available to this athlete')
+  console.log(`PASS availability races (${gate})`)
+  await run(['-qAt', '-c', `select run_test.clear_availability_fixtures(${base}, ${fixture})`])
+}
+
+async function expectFailure(args, expected) {
+  const session = start(args)
+  session.child.stdin.end()
+  const result = await session.result
+  if (result.code === 0 || !result.stderr.includes(expected)) throw new Error(result.stdout + result.stderr)
+}
+
+function parentWriterDefinitions() {
+  return run(['-qAt', '-c', `select jsonb_agg(replace(pg_get_functiondef(sig::regprocedure), E'\\r\\n', E'\\n') order by sig)
+    from unnest(array['public.delete_program(uuid)', 'public.save_program_with_options(uuid,text,text,integer,jsonb,jsonb,date,text,text)']) sig`])
+}
+
 if (await run(['-qAt', '-c', "select current_database() = 'chalkup_program_runs_test' and inet_server_addr() = '127.0.0.1'::inet and to_regclass('public.athletes') is null and to_regrole('authenticated') is null"]) !== 't') {
   throw new Error('The cluster must be empty and disposable')
 }
 await run(['-q', '-f', '-'], await baseline())
+const baselineParentWriters = availabilityUndo && await parentWriterDefinitions()
 for (const file of optionalDraftMigrations) await run(['-q', '-f', file])
 await run(['-q', '-f', pathOf('supabase/tests/program_runs/seed.sql')])
 await run(['-q', '-f', pathOf(`supabase/migrations/${migration}`)])
+await run(['-q', '-f', pathOf('supabase/tests/program_runs/availability.sql')])
+await availabilityRaces('gated', 1000)
 console.log(await run(['-q', '-f', pathOf('supabase/tests/program_runs/contract.sql')]))
+await availabilityRaces('enabled', 2000)
 
 const commit = key => `select public.commit_program_run_choices(run_test.preview_id('${key}'))`
-await race('stale', commit('winner'), commit('stale'), 'message_id', 'PROGRAM_RUN_STALE')
-await race('retry', commit('retry'), commit('retry'), 'message_id')
+await race('stale', commit('winner'), commit('stale'), 'message_id', 'PT409: PROGRAM_RUN_STALE')
+await race('retry', commit('retry'), commit('retry'), 'message_id', null, { sameReceipt: true })
 console.log(await run(['-q', '-f', pathOf('supabase/tests/program_runs/verify_concurrency.sql')]))
+console.log(await run(['-q', '-f', pathOf('supabase/tests/program_runs/choices.sql')]))
+if (availabilityUndo) {
+  await expectFailure(['-q', '-f', availabilityUndo], 'Undo later program migrations before undoing workout availability')
+  await run(['-qAt', '-c', `select run_test.ok(exists(select 1 from pg_policy where polname = 'availability: current athlete feedback access'
+    and pg_get_expr(polwithcheck,polrelid) like '%program_run_feedback_allowed%'), 'refused undo preserves combined feedback guard')`])
+}
 await run(['-q', '-f', pathOf(`supabase/rollback/${migration}`)])
 console.log(await run(['-q', '-f', pathOf('supabase/tests/program_runs/verify_undo.sql')]))
+if (availabilityUndo) {
+  await run(['-q', '-f', availabilityUndo])
+  if (await parentWriterDefinitions() !== baselineParentWriters) throw new Error('PR57 undo did not restore the baseline writer bodies')
+  await run(['-qAt', '-c', `select run_test.ok(to_regnamespace('athlete_workout_availability') is null
+    and (select count(*) from public.workout_feedback where workout_id = run_test.id(21)) = 3, 'reverse-order undo retains feedback')`])
+  console.log('PASS both PR57/58 undo orders')
+}

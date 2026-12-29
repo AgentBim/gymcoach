@@ -48,7 +48,8 @@ insert into public.workouts(id,coach_id,name,share_token,program_generated,sourc
   (run_test.id(22),run_test.id(1),'Synthetic alternate',lpad('22',64,'0'),false,null),
   (run_test.id(23),run_test.id(2),'Synthetic foreign',lpad('23',64,'0'),false,null);
 insert into public.exercises(id,coach_id,name,description,muscle_group,difficulty,is_custom)
-  values (run_test.id(51),run_test.id(1),'Synthetic exercise','Test exercise','Arms','Easy',true);
+  values (run_test.id(51),null,'Shared exercise','Test exercise','Arms','Easy',false),
+         (run_test.id(52),run_test.id(1),'Custom exercise','Test exercise','Arms','Easy',true);
 insert into public.workout_exercises(id,workout_id,exercise_id,position,sets,reps,rest_seconds)
   values (run_test.id(61),run_test.id(21),run_test.id(51),0,3,10,30);
 insert into public.program_days(program_id,week_number,day_of_week,workout_id)

@@ -1,6 +1,8 @@
 begin;
+set local lock_timeout = '3s';
 
-lock table public.athletes, public.programs, public.program_days, public.athlete_day_overrides
+lock table public.athletes, public.programs, public.program_days, public.athlete_day_overrides,
+  public.workouts, public.workout_assignments, public.workout_exercises, public.workout_prehab
   in share row exclusive mode;
 
 -- Private storage, with authenticated reads through scoped RPCs only.
@@ -26,6 +28,7 @@ create table chalkup_runs.runs (
   duration_weeks integer not null check (duration_weeks > 0),
   starts_on date not null,
   covers_from date not null check (covers_from >= starts_on),
+  recorded_on date not null,
   ends_on date,
   stops_on date check (stops_on >= covers_from - 1),
   frozen_through date,
@@ -68,7 +71,8 @@ create table chalkup_runs.original_policies (name text primary key, predicate te
 
 revoke all on all tables in schema chalkup_runs from public, anon, authenticated, service_role;
 
-create function chalkup_runs.lock_writes() returns void language sql set search_path = '' as $$
+create function chalkup_runs.lock_writes() returns void
+language sql set search_path = '' set lock_timeout = '1500ms' as $$
   select pg_advisory_xact_lock(1944939549, 290400)
 $$;
 
@@ -305,6 +309,7 @@ begin
       update chalkup_runs.runs r set
         ends_on = case when chalkup_runs.normal_end(r.starts_on, r.duration_weeks) - v_today >= 7
                   then chalkup_runs.normal_end(r.starts_on, r.duration_weeks) end,
+        recorded_on = least(r.recorded_on, v_today),
         ask = true, version = version + 1
         where r.closed_at is null;
 
@@ -343,6 +348,11 @@ language sql stable set search_path = '' as $$
   select enabled from chalkup_runs.settings
 $$;
 
+create function chalkup_runs.calendar_authoritative() returns boolean
+language sql stable set search_path = '' as $$
+  select exists (select 1 from chalkup_runs.release)
+$$;
+
 create function chalkup_runs.normal_end(p_start date, p_weeks integer) returns date
 language sql immutable strict set search_path = '' as $$
   select p_start - extract(isodow from p_start)::integer + p_weeks * 7
@@ -350,7 +360,7 @@ $$;
 
 create function chalkup_runs.last_day(p_run chalkup_runs.runs) returns date
 language sql stable set search_path = '' as $$
-  select least(p_run.stops_on, case when exists (select 1 from chalkup_runs.release) then p_run.ends_on end)
+  select least(p_run.stops_on, case when chalkup_runs.calendar_authoritative() then p_run.ends_on end)
 $$;
 
 create function chalkup_runs.raw_cell(p_run chalkup_runs.runs, p_day date)
@@ -419,6 +429,8 @@ returns table(day_type public.day_type, workout_id uuid, notes text, source text
 language plpgsql stable set search_path = '' as $$
 declare
   v_run chalkup_runs.runs := chalkup_runs.run_on(p_athlete, p_day);
+  v_first_week date;
+  v_tracking date;
 begin
   if v_run.frozen_through >= p_day then
     return query select d.day_type, d.workout_id, d.notes, d.source, d.due
@@ -435,8 +447,19 @@ begin
     o.day_type = 'training' and o.workout_id is not null
     from public.athlete_day_overrides o where o.athlete_id = p_athlete and o.date = p_day;
   if found then return; end if;
-  if not exists (select 1 from chalkup_runs.runs r where r.athlete_id = p_athlete) then
-    return query select 'training'::public.day_type, null::uuid, null::text, 'free'::text, true;
+  select r.starts_on - extract(isodow from r.starts_on)::int + 1 into v_first_week
+    from chalkup_runs.runs r where r.athlete_id = p_athlete and r.stops_on is distinct from r.covers_from - 1
+    order by r.covers_from, r.id limit 1;
+  select min(least(r.recorded_on, r.covers_from)) into v_tracking from chalkup_runs.runs r where r.athlete_id = p_athlete;
+  if v_tracking is null then
+    return query select 'training'::public.day_type, null::uuid, null::text,
+      case when exists (select 1 from public.athletes a where a.id = p_athlete and a.active_program_id is not null)
+        then 'pre_ledger' else 'free' end, true;
+  elsif p_day < v_tracking then
+    -- Preserve the old free-day streak rule before the first program week.
+    -- The omitted days of a midweek starter's first week never become due.
+    return query select case when p_day < coalesce(v_first_week, v_tracking) then 'training'::public.day_type else 'rest'::public.day_type end,
+      null::uuid, null::text, 'pre_ledger'::text, p_day < coalesce(v_first_week, v_tracking);
   else
     return query select 'rest'::public.day_type, null::uuid, null::text, 'gap'::text, false;
   end if;
@@ -487,9 +510,9 @@ begin
     raise exception using errcode = '23514', message = 'PROGRAM_RUN_QUEUE_FULL';
   end if;
   insert into chalkup_runs.runs (athlete_id, coach_id, program_id, program_name, duration_weeks,
-    starts_on, covers_from, ends_on, ask, activated_at)
+    starts_on, covers_from, recorded_on, ends_on, ask, activated_at)
   values (p_athlete, p_program.coach_id, p_program.id, p_program.name, p_program.duration_weeks,
-    p_start, p_from, v_end, p_mode <> 'forever', case when p_from <= v_today then chalkup_runs.event_time() end)
+    p_start, p_from, v_today, v_end, p_mode <> 'forever', case when p_from <= v_today then chalkup_runs.event_time() end)
   returning * into v_run;
   return v_run;
 end;
@@ -522,7 +545,7 @@ $$;
 create function chalkup_runs.describe(p_run chalkup_runs.runs) returns jsonb
 language sql stable set search_path = '' as $$
   select case when p_run.id is not null then
-    (to_jsonb(p_run) - 'frozen_through') || jsonb_build_object(
+    (to_jsonb(p_run) - 'frozen_through' - 'recorded_on') || jsonb_build_object(
       'effective_end', chalkup_runs.last_day(p_run),
       'prompt_on', case when p_run.ask and p_run.ends_on is not null then p_run.ends_on - 6 end,
       'status', case when p_run.closed_at is not null or chalkup_runs.last_day(p_run) < chalkup_runs.today() then 'closed'
@@ -546,20 +569,77 @@ begin
 end;
 $$;
 
-create function public.get_athlete_program_runs(p_athlete_id uuid) returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
+create function chalkup_runs.athlete_summary(p_athlete_id uuid) returns jsonb
+language plpgsql stable set search_path = '' as $$
 declare
-  v_today date := chalkup_runs.today();
   v_head chalkup_runs.runs := chalkup_runs.head(p_athlete_id);
 begin
+  return (select jsonb_build_object('athlete_id', a.id,
+    'state', case when v_head.id is null then case when a.active_program_id is null then 'never_assigned' else 'pre_ledger' end
+      when (chalkup_runs.run_on(p_athlete_id, chalkup_runs.today())).id is not null then 'active'
+      when v_head.closed_at is null and v_head.covers_from > chalkup_runs.today() then 'queued' else 'finished' end,
+    'history_from', (select min(r.covers_from) from chalkup_runs.runs r where r.athlete_id = a.id
+      and r.stops_on is distinct from r.covers_from - 1),
+    'tracking_from', (select min(least(r.recorded_on, r.covers_from)) from chalkup_runs.runs r where r.athlete_id = a.id),
+    'legacy_streak', jsonb_build_object('count', a.current_streak, 'through', a.streak_last_computed_date),
+    'head', chalkup_runs.describe(v_head)) from public.athletes a where a.id = p_athlete_id);
+end;
+$$;
+
+create function chalkup_runs.read_flags() returns jsonb
+language sql stable set search_path = '' as $$
+  select jsonb_build_object('business_date', chalkup_runs.today(), 'enabled', chalkup_runs.enabled(),
+    'calendar_authoritative', chalkup_runs.calendar_authoritative())
+$$;
+
+create function public.get_athlete_program_runs(p_athlete_id uuid) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
   perform chalkup_runs.assert_scope(p_athlete_id, false);
-  return jsonb_build_object('business_date', v_today, 'enabled', chalkup_runs.enabled(),
-    'state', case when v_head.id is null then 'never_assigned'
-      when (chalkup_runs.run_on(p_athlete_id, v_today)).id is not null then 'active'
-      when v_head.closed_at is null and v_head.covers_from > v_today then 'queued' else 'finished' end,
-    'head', chalkup_runs.describe(v_head),
+  return chalkup_runs.read_flags() || chalkup_runs.athlete_summary(p_athlete_id) || jsonb_build_object(
     'runs', coalesce((select jsonb_agg(chalkup_runs.describe(r) order by r.covers_from, r.id)
       from chalkup_runs.runs r where r.athlete_id = p_athlete_id), '[]'::jsonb));
+end;
+$$;
+
+create function chalkup_runs.assert_roster(p_athlete_ids uuid[]) returns void
+language plpgsql stable set search_path = '' as $$
+begin
+  if p_athlete_ids is null or cardinality(p_athlete_ids) > 200
+    or (select count(distinct requested.id) from unnest(p_athlete_ids) requested(id)) <> cardinality(p_athlete_ids) then
+    raise exception using errcode = '22023', message = 'PROGRAM_RUN_INPUT';
+  end if;
+  if auth.uid() is null or not exists (select 1 from public.coaches c where c.id = auth.uid()) or exists (
+    select 1 from unnest(p_athlete_ids) requested(id)
+    where not exists (select 1 from public.athletes a where a.id = requested.id and a.coach_id = auth.uid())
+  ) then raise exception using errcode = '42501', message = 'PROGRAM_RUN_SCOPE'; end if;
+end;
+$$;
+
+create function public.get_roster_program_runs(p_athlete_ids uuid[]) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform chalkup_runs.assert_roster(p_athlete_ids);
+  return chalkup_runs.read_flags() || jsonb_build_object('athletes', coalesce((
+    select jsonb_agg(chalkup_runs.athlete_summary(requested.id) order by requested.ordinality)
+    from unnest(p_athlete_ids) with ordinality requested(id, ordinality)), '[]'::jsonb));
+end;
+$$;
+
+create function public.get_roster_program_schedule(p_athlete_ids uuid[], p_from date, p_to date) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform chalkup_runs.assert_roster(p_athlete_ids);
+  if p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to)
+    or p_to - p_from not between 0 and 61 or (p_to - p_from + 1) * cardinality(p_athlete_ids) > 5000 then
+    raise exception using errcode = '22023', message = 'PROGRAM_RUN_RANGE';
+  end if;
+  return chalkup_runs.read_flags() || jsonb_build_object('rows', coalesce((
+    select jsonb_agg(to_jsonb(s) order by s.athlete_id, s.day) from (
+      select requested.id as athlete_id, p_from + i as day, (chalkup_runs.run_on(requested.id, p_from + i)).id as run_id, c.*
+      from unnest(p_athlete_ids) requested(id) cross join generate_series(0, p_to - p_from) i
+      cross join lateral chalkup_runs.cell(requested.id, p_from + i) c
+    ) s), '[]'::jsonb));
 end;
 $$;
 
@@ -602,7 +682,7 @@ begin
   v_program := chalkup_runs.owned_program(p_program_id, auth.uid());
   v_head := chalkup_runs.head(p_athlete_id);
   if (p_expected_run_id, p_expected_version) is distinct from (v_head.id, v_head.version) then
-    raise exception using errcode = '40001', message = 'PROGRAM_RUN_STALE';
+    raise exception using errcode = 'PT409', message = 'PROGRAM_RUN_STALE';
   end if;
   if p_start is null or not isfinite(p_start) or p_end_mode is null or p_end_mode not in ('ask','forever') then
     raise exception using errcode = '22023', message = 'PROGRAM_RUN_INPUT';
@@ -640,6 +720,7 @@ declare
   v_start date;
   v_finish date;
   v_body text;
+  v_mode text;
   v_result jsonb := '[]'::jsonb;
 begin
   perform chalkup_runs.require_enabled();
@@ -656,7 +737,7 @@ begin
     perform chalkup_runs.assert_scope(v_choice.athlete_id, true);
     v_run := chalkup_runs.head(v_choice.athlete_id);
     if v_run.id is null or (v_run.id, v_run.version) is distinct from (v_choice.run_id, v_choice.version) then
-      raise exception using errcode = '40001', message = 'PROGRAM_RUN_STALE';
+      raise exception using errcode = 'PT409', message = 'PROGRAM_RUN_STALE';
     end if;
     if not v_run.ask or v_run.covers_from > v_today or (v_run.closed_at is not null and v_run.close_reason <> 'ended')
       or (v_run.ends_on is not null and v_today < v_run.ends_on - 6) then
@@ -667,27 +748,38 @@ begin
     if v_run.ends_on is null and v_next = v_today then v_next := v_next + 7; end if;
     v_start := null;
     v_finish := null;
-    if v_choice.action = 'finish' and v_choice.program_id is null and v_choice.start_date is null and v_choice.end_mode is null then
+    v_target := null;
+    v_body := null;
+    v_mode := null;
+    if v_choice.action in ('keep_repeating', 'stop_after_round') and v_run.ends_on is null
+      and v_choice.program_id is null and v_choice.start_date is null and v_choice.end_mode is null then
+      if v_choice.action = 'stop_after_round' then
+        v_finish := chalkup_runs.normal_end(v_run.starts_on, v_run.duration_weeks)
+          + ((v_today - (v_run.starts_on - extract(isodow from v_run.starts_on)::int + 1)) / (v_run.duration_weeks * 7))
+            * (v_run.duration_weeks * 7);
+      else
+        v_mode := 'forever';
+      end if;
+    elsif v_choice.action = 'finish' and v_choice.program_id is null and v_choice.start_date is null and v_choice.end_mode is null then
       v_finish := coalesce(v_run.ends_on, v_today);
-      v_body := format('Your coach chose to finish %s. The program ends on %s.', v_run.program_name, to_char(v_finish, 'YYYY-MM-DD'));
-    elsif v_choice.action = 'repeat' and v_choice.program_id is null and v_choice.start_date is null and v_choice.end_mode is null then
-      v_target := chalkup_runs.owned_program(v_run.program_id, p_coach);
-      if v_run.ends_on < v_today then v_start := v_next; end if;
-      v_body := case when v_start is null then format('Your coach chose to keep %s repeating.', v_run.program_name)
-        else format('Your coach chose to restart %s on %s and keep it repeating.', v_target.name, to_char(v_start, 'YYYY-MM-DD')) end;
-    elsif v_choice.action = 'next' and v_choice.start_date in (v_next, v_next + 7)
-      and coalesce(v_choice.end_mode, 'ask') in ('ask', 'forever') then
-      v_target := chalkup_runs.owned_program(v_choice.program_id, p_coach);
-      v_start := v_choice.start_date;
-      v_body := format('Your coach scheduled %s to start on %s.', v_target.name, to_char(v_start, 'YYYY-MM-DD'));
+      v_body := case when v_finish < v_today then format('You finished %s. Nothing is due right now.', v_run.program_name)
+        else format('%s ends %s. Nothing is due after that.', v_run.program_name, to_char(v_finish, 'FMDay, FMMon FMDD')) end;
+    elsif coalesce(v_choice.end_mode, 'ask') = 'ask' and (
+      (v_choice.action = 'next' and v_choice.start_date in (v_next, v_next + 7)) or
+      (v_choice.action = 'repeat' and v_choice.program_id is null and coalesce(v_choice.start_date, v_next) in (v_next, v_next + 7))
+    ) then
+      v_target := chalkup_runs.owned_program(case when v_choice.action = 'repeat' then v_run.program_id else v_choice.program_id end, p_coach);
+      v_start := coalesce(v_choice.start_date, v_next);
+      v_mode := 'ask';
+      v_body := format('Next up: %s. It starts %s.', v_target.name, to_char(v_start, 'FMDay, FMMon FMDD'));
     else
       raise exception using errcode = '22023', message = 'PROGRAM_RUN_INPUT';
     end if;
     v_result := v_result || jsonb_build_array(jsonb_build_object('athlete_id', v_choice.athlete_id,
       'run_id', v_run.id, 'version', v_run.version, 'action', v_choice.action,
-      'program_id', case when v_choice.action = 'next' then v_target.id when v_choice.action = 'repeat' then v_run.program_id end,
+      'program_id', v_target.id,
       'start_date', v_start, 'finish_date', v_finish,
-      'end_mode', case when v_choice.action = 'repeat' then 'forever' when v_choice.action = 'next' then coalesce(v_choice.end_mode,'ask') end,
+      'end_mode', v_mode,
       'body', v_body));
   end loop;
   return v_result;
@@ -722,10 +814,10 @@ begin
   if not found then raise exception using errcode = '42501', message = 'PROGRAM_RUN_SCOPE'; end if;
   if v_preview.result is not null then return v_preview.result; end if;
   if clock_timestamp() >= v_preview.created_at + interval '15 minutes' then
-    raise exception using errcode = '40001', message = 'PROGRAM_RUN_PREVIEW_EXPIRED';
+    raise exception using errcode = 'PT409', message = 'PROGRAM_RUN_PREVIEW_EXPIRED';
   end if;
   if chalkup_runs.render_choices(auth.uid(), v_preview.requested) is distinct from v_preview.rendered then
-    raise exception using errcode = '40001', message = 'PROGRAM_RUN_STALE';
+    raise exception using errcode = 'PT409', message = 'PROGRAM_RUN_STALE';
   end if;
   v_today := chalkup_runs.today();
   for v_choice in select * from jsonb_to_recordset(v_preview.rendered)
@@ -743,8 +835,10 @@ begin
         update chalkup_runs.runs set stops_on = least(stops_on, v_choice.finish_date), ask = false,
           decision = 'finish', version = version + 1 where id = v_run.id;
       end if;
-    elsif v_choice.action = 'repeat' and v_choice.start_date is null then
+    elsif v_choice.action = 'keep_repeating' then
       update chalkup_runs.runs set ends_on = null, ask = false, version = version + 1 where id = v_run.id;
+    elsif v_choice.action = 'stop_after_round' then
+      update chalkup_runs.runs set ends_on = v_choice.finish_date, version = version + 1 where id = v_run.id;
     else
       if chalkup_runs.last_day(v_run) < v_today then
         perform chalkup_runs.close_run(v_run, chalkup_runs.last_day(v_run), 'ended');
@@ -755,8 +849,11 @@ begin
         v_choice.start_date, v_choice.start_date, v_choice.end_mode);
     end if;
     perform chalkup_runs.project(v_choice.athlete_id);
-    insert into public.messages (coach_id, athlete_id, sender, kind, body)
-      values (auth.uid(), v_choice.athlete_id, 'system', 'schedule_change', v_choice.body) returning id into v_message;
+    v_message := null;
+    if v_choice.body is not null then
+      insert into public.messages (coach_id, athlete_id, sender, kind, body)
+        values (auth.uid(), v_choice.athlete_id, 'system', 'schedule_change', v_choice.body) returning id into v_message;
+    end if;
     v_result := v_result || jsonb_build_array(jsonb_build_object('athlete_id', v_choice.athlete_id,
       'run_id', v_run.id, 'next_run_id', v_new.id, 'message_id', v_message));
   end loop;
@@ -766,40 +863,77 @@ begin
 end;
 $$;
 
--- Keep the scheduled workout accessible to an authenticated athlete for a
--- real occurrence in the submission window, including a prior run.
+create function chalkup_runs.had_occurrence(p_athlete_id uuid, p_workout_id uuid, p_date date) returns boolean
+language sql stable set search_path = '' as $$
+  select exists (select 1 from chalkup_runs.cell(p_athlete_id, p_date) c
+    where c.workout_id = p_workout_id and c.day_type in ('training', 'recovery'))
+  or exists (select 1 from chalkup_runs.days d join chalkup_runs.runs r on r.id = d.run_id
+    where r.athlete_id = p_athlete_id and d.day = p_date and d.day = r.stops_on + 1 and d.workout_id = p_workout_id)
+$$;
+
+-- A dated occurrence gives access to the workout and its prescription even
+-- when a later schedule or archive hid its former independent read path.
 create function public.program_run_recent_workout(p_workout_id uuid) returns boolean
 language sql stable security definer set search_path = '' as $$
-  select exists (select 1 from public.athletes a join public.workouts w on w.coach_id = a.coach_id
-    where a.user_id = auth.uid() and w.id = p_workout_id and w.archived_at is null and (
-      exists (select 1 from generate_series(0, 2) i
-        cross join lateral chalkup_runs.cell(a.id, chalkup_runs.today() - i) c where c.workout_id = w.id)
-      or exists (select 1 from chalkup_runs.days d join chalkup_runs.runs r on r.id = d.run_id
-        where r.athlete_id = a.id and d.workout_id = w.id and d.day = r.stops_on + 1
-          and d.day between chalkup_runs.today() - 2 and chalkup_runs.today())
-    ))
+  select exists (select 1 from public.athletes a
+    join public.workouts w on w.coach_id = a.coach_id
+    cross join generate_series(0, 2) i
+    where a.user_id = auth.uid() and w.id = p_workout_id
+      and chalkup_runs.had_occurrence(a.id, w.id, chalkup_runs.today() - i))
 $$;
 
 create function public.program_run_feedback_allowed(p_athlete_id uuid, p_workout_id uuid, p_date date) returns boolean
-language plpgsql volatile security definer set search_path = '' as $$
+language plpgsql volatile security definer set search_path = '' set lock_timeout = '1500ms' as $$
 declare
   v_today date := chalkup_runs.today();
   v_coach uuid;
+  v_run_program uuid;
+  v_legacy_program uuid;
+  v_dated boolean;
+  v_archived_at timestamptz;
   v_expires timestamptz;
-  v_released boolean := exists (select 1 from chalkup_runs.release);
 begin
-  select a.coach_id into v_coach from public.athletes a where a.id = p_athlete_id and a.user_id = auth.uid();
-  if v_coach is null or p_date is null or p_date < v_today - 2 or p_date > v_today + (not v_released)::integer then
-    return false;
+  select a.coach_id into v_coach from public.athletes a
+    join public.workouts w on w.id = p_workout_id and w.coach_id = a.coach_id
+    where a.id = p_athlete_id and a.user_id = auth.uid();
+  if v_coach is null then return false; end if;
+
+  -- Match the writer order: advisory, program, workout, athlete, path.
+  -- After a wait, each query sees the committed schedule and archive state.
+  perform chalkup_runs.lock_writes();
+  v_dated := chalkup_runs.calendar_authoritative();
+  if v_dated then
+    if p_date is null or p_date not between v_today - 2 and v_today then return false; end if;
+  else
+    select a.active_program_id into v_legacy_program from public.athletes a where a.id = p_athlete_id;
   end if;
-  perform 1 from public.workouts w where w.id = p_workout_id and w.coach_id = v_coach and w.archived_at is null for share;
+  if p_date between v_today - 2 and v_today then
+    v_run_program := (chalkup_runs.run_on(p_athlete_id, p_date)).program_id;
+  end if;
+  perform 1 from public.programs p where p.id in (v_run_program, v_legacy_program) and p.coach_id = v_coach
+    order by p.id for share;
+  select w.archived_at into v_archived_at from public.workouts w
+    where w.id = p_workout_id and w.coach_id = v_coach for share;
   if not found then return false; end if;
-  if exists (select 1 from chalkup_runs.cell(p_athlete_id, p_date) c
-      where c.workout_id = p_workout_id and c.day_type in ('training', 'recovery')) then return true; end if;
-  if exists (select 1 from chalkup_runs.days d join chalkup_runs.runs r on r.id = d.run_id
-      where r.athlete_id = p_athlete_id and d.day = p_date and d.day = r.stops_on + 1 and d.workout_id = p_workout_id) then return true; end if;
+  perform 1 from public.athletes a where a.id = p_athlete_id and a.user_id = auth.uid() and a.coach_id = v_coach for share;
+  if not found then return false; end if;
+  -- Before first release preserve #57's undated paths, including off-day
+  -- submissions. The legacy RPC date validation still applies to RPC calls.
+  if not v_dated then
+    perform 1 from public.program_days d where d.program_id = v_legacy_program and d.workout_id = p_workout_id
+      order by d.id limit 1 for share;
+    if found then return true; end if;
+    perform 1 from public.athlete_day_overrides o where o.athlete_id = p_athlete_id and o.workout_id = p_workout_id
+      and o.coach_id = v_coach order by o.id limit 1 for share;
+    if found then return true; end if;
+  end if;
+  if p_date between v_today - 2 and v_today and chalkup_runs.had_occurrence(p_athlete_id, p_workout_id, p_date) then
+    return true;
+  end if;
+  if v_archived_at is not null then return false; end if;
   select wa.expires_at into v_expires from public.workout_assignments wa
-    where wa.athlete_id = p_athlete_id and wa.workout_id = p_workout_id and wa.revoked_at is null for share;
+    where wa.athlete_id = p_athlete_id and wa.workout_id = p_workout_id and wa.coach_id = v_coach
+      and wa.revoked_at is null for share;
   return (v_expires > clock_timestamp()) is true;
 end;
 $$;
@@ -824,9 +958,9 @@ $$;
 -- Record existing assignments without activating finite endings. A historic
 -- row without a start is anchored on the chosen business day at first enable.
 insert into chalkup_runs.runs (athlete_id, coach_id, program_id, program_name, duration_weeks,
-  starts_on, covers_from, ends_on, ask, activated_at)
+  starts_on, covers_from, recorded_on, ends_on, ask, activated_at)
 select a.id, a.coach_id, p.id, p.name, p.duration_weeks, a.program_started_on, a.program_started_on,
-  chalkup_runs.normal_end(a.program_started_on, p.duration_weeks), true,
+  a.program_started_on, chalkup_runs.normal_end(a.program_started_on, p.duration_weeks), true,
   case when a.program_started_on <= chalkup_runs.today() then chalkup_runs.event_time() end
 from public.athletes a join public.programs p on p.id = a.active_program_id and p.coach_id = a.coach_id
 where a.program_started_on is not null;
@@ -854,6 +988,14 @@ create trigger program_run_cells_changed before insert or update or delete on pu
   for each row execute function chalkup_runs.cells_changed();
 create trigger program_run_overrides_write_lock before insert or update or delete on public.athlete_day_overrides
   for each statement execute function chalkup_runs.lock_trigger();
+create trigger program_run_workouts_write_lock before insert or update or delete on public.workouts
+  for each statement execute function chalkup_runs.lock_trigger();
+create trigger program_run_workout_assignments_write_lock before insert or update or delete on public.workout_assignments
+  for each statement execute function chalkup_runs.lock_trigger();
+create trigger program_run_workout_exercises_write_lock before insert or update or delete on public.workout_exercises
+  for each statement execute function chalkup_runs.lock_trigger();
+create trigger program_run_workout_prehab_write_lock before insert or update or delete on public.workout_prehab
+  for each statement execute function chalkup_runs.lock_trigger();
 
 -- Keep existing RPC signatures and ACLs. Fail the migration if a required
 -- installed body differs at a call site instead of replacing an unknown body.
@@ -866,10 +1008,17 @@ declare
   v_access_end integer;
   v_input text;
   v_marker constant text := 'and not exists (select 1 from public.athlete_day_overrides o where o.workout_id = w.id)';
+  v_lock constant text := E'\nbegin\n  perform pg_advisory_xact_lock(1944939549, 290400);\n';
+  v_parent_lock constant text := E'  perform 1 from public.programs p\n'
+    || E'    where p.id = p_program_id and p.coach_id = auth.uid() for update;\n';
 begin
   foreach v_signature in array array[
     'public.schedule_cell_for_date(uuid,date)',
     'public.assign_program_roster(uuid,date,jsonb)',
+    'public.assign_workout_roster(uuid,uuid[],uuid[],uuid[])',
+    'public.archive_workouts(uuid[])',
+    'public.delete_workouts(uuid[],boolean)',
+    'public.save_workout(uuid,text,boolean,jsonb,jsonb)',
     'public.resolve_schedule_request(uuid,text,uuid,date)',
     'public.create_schedule_request(date,date,text)',
     'public.set_athlete_day_overrides(uuid,date,jsonb)',
@@ -891,26 +1040,37 @@ begin
       v_access_end := strpos(substr(v_new, greatest(v_access_start, 1)), 'end if;');
       if v_access_start = 0 or v_access_end = 0 then raise exception 'PROGRAM_RUN_BASELINE_FEEDBACK %', v_signature; end if;
       v_input := case when v_signature like '%_v2(%' then 'v_date' else 'coalesce(p_completed_date, public.program_run_business_date())' end;
-      v_new := overlay(v_new placing format(E'  if not public.program_run_feedback_allowed(v_athlete_id, p_workout_id, %s) then\n    raise exception ''Workout is no longer available to this athlete or date'';\n  end if;', v_input)
+      v_new := overlay(v_new placing format(E'  if not public.program_run_feedback_allowed(v_athlete_id, p_workout_id, %s) then\n    raise exception ''Workout is no longer available to this athlete'';\n  end if;', v_input)
         from v_access_start for v_access_end + length('end if;') - 1);
     elsif v_signature like 'public.save_program(%' or v_signature like 'public.delete_program%' then
       if position(v_marker in v_old) = 0 then raise exception 'PROGRAM_RUN_BASELINE_CLEANUP %', v_signature; end if;
       v_new := replace(v_old, v_marker, v_marker || E'\n     and not public.program_run_keep_workout(w.id)');
-      v_new := replace(v_new, E'\nbegin\n', E'\nbegin\n  perform pg_advisory_xact_lock(1944939549, 290400);\n');
+      v_new := replace(v_new, E'\nbegin\n', v_lock);
+      if v_signature = 'public.delete_program(uuid)' and strpos(v_old, v_parent_lock) = 0 then
+        v_new := replace(v_new, v_lock, v_lock || v_parent_lock);
+      end if;
     elsif v_signature like 'public.create_schedule_request%' then
       v_new := replace(v_old, 'current_date', 'public.program_run_business_date()');
       if v_new = v_old then continue; end if;
     else
       if v_signature like 'public.resolve_schedule_request%' then
         v_new := replace(v_new, 'coalesce(p_today, current_date)', 'public.program_run_business_date()');
+        v_new := replace(v_new, E'    if v_athlete.active_program_id is not null then\n      perform 1 from public.programs where id = v_athlete.active_program_id for share;\n    end if;\n', '');
+        v_new := replace(v_new, '    select * into v_athlete from public.athletes',
+          E'    perform 1 from public.programs p where p.id = (\n      select a.active_program_id from public.athletes a where a.id = v_req.athlete_id and a.coach_id = v_uid\n    ) and p.coach_id = v_uid for share;\n    perform 1 from public.workouts w where w.id = p_workout_id and w.coach_id = v_uid for key share;\n    select * into v_athlete from public.athletes');
+      elsif v_signature like 'public.assign_program_roster%' then
+        v_new := replace(v_new, E'\n  for v_change in\n', E'\n  perform 1 from public.programs p where p.id = p_program_id and p.coach_id = v_coach for share;\n\n  for v_change in\n');
       elsif v_signature like 'public.set_athlete_day_overrides%' then
         v_new := replace(v_new, E'\n  for v_item', E'\n  p_today := public.program_run_business_date();\n  for v_item');
       end if;
       v_new := replace(v_new, 'current_date', 'public.program_run_business_date()');
-      v_new := replace(v_new, E'\nbegin\n', E'\nbegin\n  perform pg_advisory_xact_lock(1944939549, 290400);\n');
+      v_new := replace(v_new, E'\nbegin\n', v_lock);
     end if;
     if v_new = v_old then raise exception 'PROGRAM_RUN_BASELINE_FUNCTION %', v_signature; end if;
     execute v_new;
+    if v_signature not like 'public.create_schedule_request%' then
+      execute format('alter function %s set lock_timeout to ''1500ms''', v_signature);
+    end if;
   end loop;
   v_signature := 'public.issue_scheduled_workout_share(uuid,uuid,date)';
   if to_regprocedure(v_signature) is not null then
@@ -922,8 +1082,9 @@ begin
     if v_access_start = 0 or v_access_end = 0 then raise exception 'PROGRAM_RUN_BASELINE_SCHEDULED_SHARE'; end if;
     v_new := overlay(v_old placing E'  if not exists (\n    select 1 from public.schedule_cell_for_date(p_athlete_id, p_occurrence_date) c\n      where c.workout_id = p_workout_id and c.day_type in (''training'', ''recovery'')\n  ) then raise exception ''The scheduled occurrence is unavailable''; end if;'
       from v_access_start for v_access_end + length('end if;') - 1);
-    v_new := replace(v_new, E'\nbegin\n', E'\nbegin\n  perform pg_advisory_xact_lock(1944939549, 290400);\n');
+    v_new := replace(v_new, E'\nbegin\n', v_lock);
     execute v_new;
+    execute format('alter function %s set lock_timeout to ''1500ms''', v_signature);
   end if;
 end;
 $bridge$;
@@ -941,7 +1102,7 @@ $$;
 create or replace function public.save_program_with_options(
   p_program_id uuid, p_name text, p_description text, p_weeks integer, p_workouts jsonb, p_days jsonb,
   p_today date, p_apply text default 'now', p_adjustments text default 'keep'
-) returns uuid language plpgsql security invoker set search_path = '' as $$
+) returns uuid language plpgsql security invoker set search_path = '' set lock_timeout = '1500ms' as $$
 declare
   v_today date;
   v_date date;
@@ -959,7 +1120,8 @@ begin
     or p_weeks is null or p_weeks not between 1 and 12 then raise exception 'Invalid program save options'; end if;
 
   if p_program_id is not null then
-    if not exists (select 1 from public.programs p where p.id = p_program_id and p.coach_id = auth.uid()) then
+    perform 1 from public.programs p where p.id = p_program_id and p.coach_id = auth.uid() for update;
+    if not found then
       raise exception 'Program not found or access denied';
     end if;
     if p_adjustments = 'reset' then
@@ -1028,6 +1190,7 @@ begin
   foreach v_function in array array[
     'public.program_run_business_date()', 'public.get_athlete_program_runs(uuid)',
     'public.get_athlete_program_schedule(uuid,date,date)', 'public.assign_athlete_program_run(uuid,uuid,date,uuid,integer,text)',
+    'public.get_roster_program_runs(uuid[])', 'public.get_roster_program_schedule(uuid[],date,date)',
     'public.preview_program_run_choices(jsonb)', 'public.commit_program_run_choices(uuid)',
     'public.program_run_recent_workout(uuid)', 'public.program_run_feedback_allowed(uuid,uuid,date)',
     'public.program_run_keep_workout(uuid)', 'public.program_run_save_assignments(uuid)'

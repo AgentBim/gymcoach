@@ -16,7 +16,14 @@ set role authenticated;
 select set_config('request.jwt.claim.sub',run_test.id(1)::text,false);
 select run_test.ok((select due from public.get_athlete_program_schedule(run_test.id(11),'2030-01-21','2030-01-21')),
   'gate preserves repeat past proposed end');
+select run_test.ok(public.get_athlete_program_runs(run_test.id(16)) @>
+  '{"state":"pre_ledger","history_from":null,"enabled":false,"calendar_authoritative":false}',
+  'pre-release missing history is distinct from never assigned');
+select run_test.ok(public.get_roster_program_runs(array[run_test.id(11),run_test.id(16)]) @>
+  '{"enabled":false,"calendar_authoritative":false}', 'coach batch signals legacy reads before first enable');
 select run_test.reject($$select public.preview_program_run_choices('[]')$$,'PROGRAM_RUN_DISABLED','55000');
+select run_test.reject($$select public.assign_athlete_program_run(run_test.id(18),run_test.id(43),'2030-01-16',null,null)$$,
+  'PROGRAM_RUN_DISABLED','55000');
 reset role;
 select chalkup_runs.tick();
 select run_test.ok((chalkup_runs.configure('America/La_Paz',true)->'release_counts') =
@@ -28,6 +35,10 @@ select run_test.ok((public.get_athlete_program_runs(run_test.id(11))#>>'{head,en
   'Wednesday start shares Sunday end');
 select run_test.ok((public.get_athlete_program_runs(run_test.id(11))#>>'{head,prompt_on}')::date = '2030-01-14', 'Monday prompt');
 select run_test.ok(not (select due from public.get_athlete_program_schedule(run_test.id(11),'2030-01-07','2030-01-07')), 'short first week');
+select run_test.ok(public.get_athlete_program_runs(run_test.id(11)) @>
+  '{"history_from":"2030-01-09","calendar_authoritative":true}', 'explicit first coverage boundary');
+select run_test.ok((select due and source = 'pre_ledger' from public.get_athlete_program_schedule(run_test.id(11),'2030-01-06','2030-01-06')),
+  'older days preserve the legacy free-day streak rule');
 select run_test.ok((public.get_athlete_program_runs(run_test.id(12))#>'{head,ends_on}') = 'null'::jsonb, 'near-end release repeats');
 select run_test.ok((public.get_athlete_program_runs(run_test.id(13))#>'{head,ends_on}') = 'null'::jsonb, 'already repeating stays repeating');
 select run_test.ok((public.get_athlete_program_runs(run_test.id(16))->'head') @>
@@ -44,6 +55,10 @@ select run_test.ok((public.assign_athlete_program_run(run_test.id(19), run_test.
 
 select public.assign_program_roster(run_test.id(43),'2030-01-16',jsonb_build_array(jsonb_build_object('id',run_test.id(18),'assigned',true)));
 select run_test.ok((public.get_athlete_program_runs(run_test.id(18))#>>'{head,ends_on}')::date = '2030-01-27', 'legacy roster creates run');
+select run_test.ok(public.get_athlete_program_runs(run_test.id(18)) @>
+  '{"state":"queued","tracking_from":"2030-01-13","history_from":"2030-01-16"}', 'queued assignment records tracking and first coverage separately');
+select run_test.ok((select source = 'gap' and not due from public.get_athlete_program_schedule(run_test.id(18),'2030-01-14','2030-01-14')),
+  'queued assignment creates no due day before coverage');
 update public.athletes set program_started_on = '2030-01-22' where id = run_test.id(18);
 select run_test.ok((public.get_athlete_program_runs(run_test.id(18))#>>'{head,ends_on}')::date = '2030-02-03', 'legacy start edit recomputes');
 update public.programs set duration_weeks = 3 where id = run_test.id(43);
@@ -98,19 +113,38 @@ select run_test.ok(chalkup_runs.tick() = 1, 'successor activates without a clien
 select run_test.ok(chalkup_runs.tick() = 0, 'activation is once only');
 select run_test.ok((select active_program_id = run_test.id(43) from public.athletes where id = run_test.id(11)), 'legacy projection moves on start');
 select run_test.ok((select active_program_id is null from public.athletes where id = run_test.id(17)), 'legacy pointer cleared on finish');
+update public.workouts set archived_at = clock_timestamp() where id = run_test.id(21);
 
 set role authenticated;
 select set_config('request.jwt.claim.sub',run_test.id(101)::text,false);
 select run_test.ok((select workout_id = run_test.id(21) and due from public.get_athlete_program_schedule(run_test.id(11),'2030-01-19','2030-01-19')),
   'historical due day survives activation');
+select run_test.ok(exists (select 1 from public.workouts where id = run_test.id(21))
+  and exists (select 1 from public.workout_exercises where id = run_test.id(61)),
+  'archived late workout and prescription are readable after replacement');
 select public.submit_athlete_workout_feedback(run_test.id(21),p_completed_date=>'2030-01-19') as late_feedback \gset
 select run_test.reject($$select public.submit_athlete_workout_feedback(run_test.id(21),p_completed_date=>'2030-01-18')$$,'Workout is no longer available%');
 select run_test.reject($$select public.submit_athlete_workout_feedback(run_test.id(21),p_completed_date=>'2030-01-21')$$,'Workout is no longer available%');
 select run_test.reject($$insert into public.workout_feedback(workout_id,athlete_id,completed_date)
-  values (run_test.id(21),run_test.id(11),'2030-01-18')$$,'%row-level security%','42501');
+  values (run_test.id(21),run_test.id(11),'2030-01-21')$$,'%row-level security%','42501');
+select run_test.ok(public.program_run_feedback_allowed(run_test.id(11),run_test.id(21),'2030-01-19'),
+  'the direct insert policy accepts the archived scheduled date');
+begin;
+insert into public.workout_feedback(workout_id,athlete_id,completed_date)
+  values (run_test.id(21),run_test.id(11),'2030-01-19');
+rollback;
 select public.submit_athlete_workout_feedback_v2(run_test.id(21),run_test.id(81),jsonb_build_object('version',1,'items',jsonb_build_array(
   jsonb_build_object('group','main','row_id',run_test.id(61),'exercise_id',run_test.id(51),'prescribed_sets',3,'completed_sets',3,
     'reps',10,'duration_seconds',null,'rest_seconds',30))),p_completed_date=>'2030-01-20') as v2_id \gset
+reset role;
+update public.workout_exercises set exercise_id = run_test.id(52) where id = run_test.id(61);
+set role authenticated;
+select set_config('request.jwt.claim.sub',run_test.id(101)::text,false);
+select run_test.ok(exists (select 1 from public.workout_exercises where id = run_test.id(61))
+  and not exists (select 1 from public.exercises where id = run_test.id(52)),
+  'entitled late workout prescription row does not extend custom exercise permissions');
+select run_test.reject($$select public.submit_athlete_workout_feedback_v2(run_test.id(21),run_test.id(82),
+  '{"version":1,"items":[]}',p_completed_date=>'2030-01-20')$$,'This workout has no exercises to log');
 select set_config('request.jwt.claim.sub',run_test.id(1)::text,false);
 select run_test.ok(public.get_athlete_program_runs(run_test.id(17))->>'state' = 'finished','finished differs from never assigned');
 select public.save_program_with_options(run_test.id(40),'Edited after close',null,1,'[]','[]','2030-01-21','next','reset');
@@ -127,6 +161,7 @@ set role authenticated;
 select set_config('request.jwt.claim.sub',run_test.id(101)::text,false);
 select run_test.ok(public.submit_athlete_workout_feedback_v2(run_test.id(21),run_test.id(81),null,p_completed_date=>'2030-01-20') = :'v2_id',
   'same v2 retry after the cutoff returns original');
+select run_test.ok(not exists (select 1 from public.workouts where id = run_test.id(21)), 'expired late read entitlement does not expose an archived workout');
 select set_config('request.jwt.claim.sub',run_test.id(1)::text,false);
 select public.get_athlete_program_runs(run_test.id(19))#>>'{head,id}' as undo_run \gset
 update public.athletes set active_program_id = null, program_started_on = null where id = run_test.id(19);

@@ -1,6 +1,8 @@
 begin;
+set local lock_timeout = '3s';
 
-lock table public.athletes, public.programs, public.program_days, public.athlete_day_overrides
+lock table public.athletes, public.programs, public.program_days, public.athlete_day_overrides,
+  public.workouts, public.workout_assignments, public.workout_exercises, public.workout_prehab
   in share row exclusive mode;
 
 do $$
@@ -34,10 +36,16 @@ drop trigger program_run_program_changed on public.programs;
 drop trigger program_run_cells_write_lock on public.program_days;
 drop trigger program_run_cells_changed on public.program_days;
 drop trigger program_run_overrides_write_lock on public.athlete_day_overrides;
+drop trigger program_run_workouts_write_lock on public.workouts;
+drop trigger program_run_workout_assignments_write_lock on public.workout_assignments;
+drop trigger program_run_workout_exercises_write_lock on public.workout_exercises;
+drop trigger program_run_workout_prehab_write_lock on public.workout_prehab;
 
 drop function public.program_run_business_date();
 drop function public.get_athlete_program_runs(uuid);
 drop function public.get_athlete_program_schedule(uuid,date,date);
+drop function public.get_roster_program_runs(uuid[]);
+drop function public.get_roster_program_schedule(uuid[],date,date);
 drop function public.assign_athlete_program_run(uuid,uuid,date,uuid,integer,text);
 drop function public.preview_program_run_choices(jsonb);
 drop function public.commit_program_run_choices(uuid);
