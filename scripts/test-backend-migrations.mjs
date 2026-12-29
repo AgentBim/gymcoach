@@ -36,6 +36,19 @@ try {
     let sql = await readFile(new URL(filename, migrations), 'utf8')
     if (filename.startsWith('0002_')) sql = sql.replace('create extension if not exists pg_cron with schema extensions;', '')
     try {
+      if (filename === '20261229030000_restrict_public_table_truncate.sql') {
+        // Hosted Supabase supplies these ACLs outside the migration history.
+        // The older replay fixture already grants the other reviewed table privileges.
+        await db.exec(`
+          create role supabase_admin;
+          grant truncate on table public.athlete_day_overrides, public.messages,
+            public.schedule_requests, public.thread_state to anon, authenticated;
+          alter default privileges for role postgres in schema public
+            grant truncate, references, trigger, maintain on tables to anon, authenticated;
+          alter default privileges for role supabase_admin in schema public
+            grant all privileges on tables to anon, authenticated;
+        `)
+      }
       await db.exec('begin;\n' + sql + '\ncommit;')
     } catch (error) {
       throw new Error(`Migration failed: ${filename}: ${error.message}`)
