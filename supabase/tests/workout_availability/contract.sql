@@ -58,14 +58,27 @@ select visibility_test.assert_true(
   'archive revokes the assignment');
 
 select set_config('request.jwt.claim.sub', visibility_test.id(3)::text, true);
-select visibility_test.check_visibility(106, false);
+select visibility_test.check_visibility(106, true);
+select visibility_test.assert_true(visibility_test.send_legacy(106) is not null,
+  'active program and override survive archive');
+select visibility_test.send_direct(106, 10);
 select visibility_test.check_visibility(107, false);
-select visibility_test.reject_sends(106, 10);
 select visibility_test.reject_sends(107, 10);
+select set_config('request.jwt.claim.sub', visibility_test.id(1)::text, true);
+delete from public.program_days where workout_id = visibility_test.id(106);
+select set_config('request.jwt.claim.sub', visibility_test.id(3)::text, true);
+select visibility_test.check_visibility(106, true);
+select visibility_test.assert_true(visibility_test.send_v2(106, 607) is not null,
+  'applicable override alone permits archived workout');
+select set_config('request.jwt.claim.sub', visibility_test.id(1)::text, true);
+delete from public.athlete_day_overrides where workout_id = visibility_test.id(106);
+select set_config('request.jwt.claim.sub', visibility_test.id(3)::text, true);
+select visibility_test.check_visibility(106, false);
+select visibility_test.reject_sends(106, 10);
 select visibility_test.assert_true(visibility_test.send_v2(106, 606) = :'history_id'::uuid,
   'lost-response retry survives archive');
 select visibility_test.assert_true(
-  (select count(*) from public.workout_feedback where workout_id = visibility_test.id(106)) = 2
+  (select count(*) from public.workout_feedback where workout_id = visibility_test.id(106)) = 5
   and (select notes from public.workout_feedback where id = visibility_test.id(901)) = 'Existing history',
   'athlete sees unchanged feedback and the committed completion');
 

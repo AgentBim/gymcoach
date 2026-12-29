@@ -155,6 +155,13 @@ where n.nspname = 'public' and c.relkind in ('r', 'p');
 create table visibility_test.acl_before as table visibility_test.acl_now;
 create table visibility_test.policies_before as
 select * from pg_policies where schemaname = 'public';
+create view visibility_test.program_rpcs_now as
+select p.oid, replace(pg_get_functiondef(p.oid), E'\r\n', E'\n') as definition, p.proacl::text as acl
+from pg_proc p where p.oid in (
+  'public.delete_program(uuid)'::regprocedure,
+  'public.save_program_with_options(uuid,text,text,integer,jsonb,jsonb,date,text,text)'::regprocedure
+);
+create table visibility_test.program_rpcs_before as table visibility_test.program_rpcs_now;
 
 create function visibility_test.check_baseline() returns void language sql as $$
   select visibility_test.assert_true(not exists (
