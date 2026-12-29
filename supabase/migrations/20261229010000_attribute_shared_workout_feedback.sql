@@ -2,6 +2,26 @@
 -- have no provenance for a date and deliberately have no binding.
 begin;
 
+-- Keep index DDL from racing the preflight and the writer replacement.
+lock table public.workout_feedback in share update exclusive mode;
+set local search_path = pg_catalog;
+
+do $preflight$
+begin
+  if not exists (
+    select 1
+    from pg_catalog.pg_index idx
+    where idx.indexrelid = to_regclass('public.workout_feedback_assignment_once_key')
+      and idx.indrelid = 'public.workout_feedback'::regclass
+      and idx.indisunique and idx.indisvalid and idx.indisready and idx.indislive and idx.indimmediate
+      and pg_get_indexdef(idx.indexrelid) =
+        'CREATE UNIQUE INDEX workout_feedback_assignment_once_key ON public.workout_feedback USING btree (assignment_id) WHERE (assignment_id IS NOT NULL)'
+  ) then
+    raise exception 'Expected an enforcing public.workout_feedback_assignment_once_key index';
+  end if;
+end;
+$preflight$;
+
 create schema workout_share_private;
 revoke all on schema workout_share_private from public, anon, authenticated, service_role;
 

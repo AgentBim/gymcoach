@@ -1,4 +1,14 @@
 \set ON_ERROR_STOP on
+
+select share_test.ok(to_regnamespace('workout_share_private') is null
+  and to_regprocedure('public.issue_scheduled_workout_share(uuid,uuid,date)') is null,
+  'rejected migrations leave no new objects');
+select share_test.ok((select pg_get_functiondef(proc.oid) = old.definition
+  and proc.proacl is not distinct from old.proacl and proc.proowner = old.proowner
+  from pg_catalog.pg_proc proc cross join share_test.old_rpc old
+  where proc.oid = 'public.submit_workout_feedback(text,text,integer,text,integer)'::regprocedure),
+  'rejected migrations preserve the original writer');
+
 \ir ../../supabase/migrations/20261229010000_attribute_shared_workout_feedback.sql
 
 select share_test.ok(

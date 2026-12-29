@@ -48,6 +48,31 @@ async function until(check, run, message) {
 }
 
 await runPsql(['-f', 'setup.sql'])
+
+const migration = '../../supabase/migrations/20261229010000_attribute_shared_workout_feedback.sql'
+const dropIndex = 'drop index public.workout_feedback_assignment_once_key;'
+const malformedIndexes = [
+  ['missing index', dropIndex],
+  ['wrong key', `${dropIndex} create unique index workout_feedback_assignment_once_key
+    on public.workout_feedback (workout_id) where assignment_id is not null;`],
+  ['wrong predicate', `${dropIndex} create unique index workout_feedback_assignment_once_key
+    on public.workout_feedback (assignment_id) where athlete_id is not null;`],
+  ['nonunique index', `${dropIndex} create index workout_feedback_assignment_once_key
+    on public.workout_feedback (assignment_id) where assignment_id is not null;`],
+]
+// Simulate intermediate catalog states in the isolated fixture only. Each
+// failed psql migration exits with its transaction still aborted and rolls back.
+for (const flag of ['indisvalid', 'indisready', 'indislive', 'indimmediate']) {
+  malformedIndexes.push([flag, `update pg_catalog.pg_index set ${flag} = false
+    where indexrelid = 'public.workout_feedback_assignment_once_key'::regclass;`])
+}
+for (const [label, change] of malformedIndexes) {
+  const run = startPsql(['-f', '-'], 'chalkup-share-index-rejection')
+  run.child.stdin.end(`begin;\n${change}\n\\i ${migration}\n`)
+  assert.equal(await run.done, 3, `${label}: expected psql script failure\n${run.stderr}`)
+  assert.match(run.stderr, /Expected an enforcing public\.workout_feedback_assignment_once_key index/, label)
+}
+
 await runPsql(['-f', 'check.sql'])
 
 const first = startPsql(['-qAt'], 'chalkup-share-first')
