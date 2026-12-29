@@ -15,6 +15,8 @@ function Shell() {
   const { pathname } = useLocation()
   // The runner and the finish screen take over the whole phone.
   const chromeless = pathname.startsWith('/athlete/run') || pathname.startsWith('/athlete/finish')
+  // Those two say so themselves when there is no signal, without moving the set buttons.
+  const showProblem = portal.problem && (!chromeless || portal.problem === 'denied')
   const onCoach = pathname.startsWith('/athlete/coach')
 
   return (
@@ -37,9 +39,10 @@ function Shell() {
             <p role="alert" style={{ color: 'var(--mu2)', lineHeight: 1.5 }}>{portal.error?.message || 'Check your connection, then try again. Your saved workout progress stays on this device.'}</p>
             <Button variant="primary" onClick={portal.refresh}>Retry</Button>
           </div> : <>
-            {portal.refreshing && !portal.error && <div role="status" style={{ padding: '8px 12px', fontSize: 12, color: 'var(--mu2)' }}>Updating your training…</div>}
-            {portal.error && <div role="status" style={{ margin: chromeless || onCoach ? 12 : '0 0 16px', padding: 14, border: '1px solid var(--br2)', borderRadius: 12, background: 'var(--s2)', display: 'grid', gap: 8 }}>
-              <span style={{ fontSize: 13, lineHeight: 1.5 }}>Couldn’t update your training. Showing the last loaded schedule and completions. Reconnect before logging a workout.</span>
+            {portal.refreshing && !portal.problem && !chromeless && <div role="status" style={{ padding: '8px 12px', fontSize: 12, color: 'var(--mu2)' }}>Updating your training…</div>}
+            {showProblem && <div role="status" style={{ margin: chromeless || onCoach ? 12 : '0 0 16px', padding: 14, border: '1px solid var(--br2)', borderRadius: 12, background: 'var(--s2)', display: 'grid', gap: 8 }}>
+              <span style={{ fontSize: 13, lineHeight: 1.5 }}>{portal.problem === 'denied' ? `${portal.failed.message} Your ticked sets have not been deleted.`
+                : `${portal.problem === 'offline' ? 'You’re offline.' : 'Couldn’t update your training.'} Showing the last loaded schedule and completions. You can carry on with a workout you already opened, and send it when signal is back.`}</span>
               <Button size="sm" onClick={portal.refresh} disabled={portal.refreshing}>{portal.refreshing ? 'Retrying…' : 'Retry'}</Button>
             </div>}
             <Outlet />

@@ -19,11 +19,14 @@ export function useCoachUpdate(preview, draft, items, { start = false, onMoved }
   const version = state.prescriptionSignature
   const changed = version !== signature && (draft.exists || start)
   const pending = !!state.pendingSubmission
+  // A workout not started yet, or started over, has nothing to lose by using a
+  // copy that couldn't be refreshed. Sets already ticked wait for a good load.
+  const fresh = version == null && !Object.values(state.done).some(Boolean)
   const moved = useRef(onMoved)
   moved.current = onMoved
 
   useEffect(() => {
-    if (!ready || !items.length || !changed || pending) return
+    if ((!ready && !(fresh && loadedAt)) || !items.length || !changed || pending) return
     // Another tab has already moved the draft to a version read after this
     // one, so this tab is the one that is out of date.
     if (version && state.prescriptionAt >= loadedAt) { reload(); return }
@@ -36,7 +39,7 @@ export function useCoachUpdate(preview, draft, items, { start = false, onMoved }
       return next.state
     })
     if (keys) moved.current?.(keys)
-  }, [ready, items, changed, pending, version, state.prescriptionAt, loadedAt, reload, setState])
+  }, [ready, fresh, items, changed, pending, version, state.prescriptionAt, loadedAt, reload, setState])
 
   const view = useMemo(() => changed && items.length ? carryOver(state, items).state : state, [changed, state, items])
   const edit = fn => setState(s => s.pendingSubmission || s.prescriptionSignature !== signature ? s : fn(s))
