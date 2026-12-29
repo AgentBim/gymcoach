@@ -17,13 +17,37 @@ export function AthleteAuthProvider({ children }) {
 
   const activeUser = useRef(null)
   const requestVersion = useRef(0)
+  const appliedVersion = useRef(0)
 
-  async function fetchAthlete(userId) {
+  // Answers are applied in the order they were asked, so a "no athlete" answer
+  // from before an invite was claimed can never replace the linked profile.
+  // A found profile counts even when a newer request is still running or fails.
+  async function fetchAthlete(userId, signal) {
     const request = ++requestVersion.current
-    const { data, error } = await supabase.from('athletes').select(ATHLETE_PORTAL_PROFILE).eq('user_id', userId).maybeSingle()
-    if (request !== requestVersion.current || activeUser.current !== userId) return
-    if (!error) setAthlete(data)
-    setLoading(false)
+    let query = supabase.from('athletes').select(ATHLETE_PORTAL_PROFILE).eq('user_id', userId).maybeSingle()
+    if (signal) query = query.abortSignal(signal)
+    const { data, error } = await query
+    if (activeUser.current === userId && request > appliedVersion.current) {
+      const latest = request === requestVersion.current
+      if (!error && (data || latest)) {
+        appliedVersion.current = request
+        setAthlete(data)
+      }
+      if (latest || data) setLoading(false)
+    }
+    return { athlete: activeUser.current === userId ? data ?? null : null, error }
+  }
+
+  function adoptUser(nextUser) {
+    const nextId = nextUser?.id ?? null
+    if (activeUser.current !== nextId) {
+      activeUser.current = nextId
+      appliedVersion.current = requestVersion.current
+      setAthlete(null)
+      setLoading(Boolean(nextId))
+    }
+    setUser(nextUser)
+    return nextId
   }
 
   useEffect(() => {
@@ -31,14 +55,7 @@ export function AthleteAuthProvider({ children }) {
     let sawAuthEvent = false
     function applySession(session) {
       if (disposed) return
-      const nextUser = session?.user ?? null
-      const nextId = nextUser?.id ?? null
-      if (activeUser.current !== nextId) {
-        activeUser.current = nextId
-        setAthlete(null)
-        setLoading(Boolean(nextId))
-      }
-      setUser(nextUser)
+      const nextId = adoptUser(session?.user ?? null)
       if (nextId) fetchAthlete(nextId)
       else { requestVersion.current++; setLoading(false) }
     }
@@ -74,22 +91,28 @@ export function AthleteAuthProvider({ children }) {
 
     let token = null
     try { token = localStorage.getItem(PENDING_INVITE_KEY) } catch { /* Storage may be unavailable. */ }
+    let claimed = false
     const linked = await finishPendingAthleteInvite({
       token,
       email: data.user.email,
-      claim: (inviteToken, accountEmail) => supabase.rpc('claim_athlete_invite', { p_invite_token: inviteToken, p_email: accountEmail }),
+      claim: async (inviteToken, accountEmail) => {
+        const result = await supabase.rpc('claim_athlete_invite', { p_invite_token: inviteToken, p_email: accountEmail })
+        claimed = !result.error
+        return result
+      },
       findAthlete: () => supabase.from('athletes').select(ATHLETE_PORTAL_PROFILE).eq('user_id', data.user.id).single(),
       clear: () => { try { localStorage.removeItem(PENDING_INVITE_KEY) } catch { /* Linking already succeeded. */ } },
     })
     if (linked.athlete) {
       if (activeUser.current === data.user.id) {
-        requestVersion.current++
+        appliedVersion.current = ++requestVersion.current
         setAthlete(linked.athlete)
         setLoading(false)
       }
       return { error: null }
     }
     await supabase.auth.signOut()
+    if (claimed) return { error: { message: 'Your account is linked to your coach, but your training couldn’t load. Check your signal, then log in again.' } }
     if (linked.error) return { error: linked.error }
     return { error: { message: "Your invite hasn't finished linking to your coach's roster. Ask your coach to resend your invite link, or try the original invite link again." } }
   }
@@ -98,7 +121,14 @@ export function AthleteAuthProvider({ children }) {
     await supabase.auth.signOut()
   }
 
-  const refreshAthlete = useCallback(() => { if (user) fetchAthlete(user.id) }, [user])
+  // Ask again who the signed-in athlete is, e.g. right after claiming an
+  // invite. Reads the session itself because the auth event for it may not
+  // have reached this provider yet. Resolves to { athlete, error }.
+  const refreshAthlete = useCallback(async signal => {
+    const { data: { session }, error } = await supabase.auth.getSession()
+    if (!session?.user) return { athlete: null, error: error || new Error('Signed out') }
+    return fetchAthlete(adoptUser(session.user), signal)
+  }, [])
 
   return (
     <AthleteAuthContext.Provider value={{ user, athlete, loading, signIn, signOut, refreshAthlete }}>
