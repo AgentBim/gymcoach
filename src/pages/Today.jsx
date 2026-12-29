@@ -33,13 +33,13 @@ export default function Today() {
   const { user, coach } = useAuth()
   const isMobile = useIsMobile()
   const navigate = useNavigate()
-  const { loading, hasData, error, rows, feedback, programs, reload } = useRoster(user?.id)
+  const { loading, hasData, error, rows, feedback, programs, reload, today: businessDate } = useRoster(user?.id)
   const [workouts, setWorkouts] = useState([])
   const [createOpen, setCreateOpen] = useState(false)
   const [compose, setCompose] = useState(null) // { row, reason }
   const [sent, setSent] = useState({}) // athleteId -> messageId, sent this session
   const [toast, setToast] = useState(null)
-  const today = todayLocal()
+  const today = businessDate || todayLocal()
 
   useEffect(() => {
     if (!user) return
@@ -48,7 +48,7 @@ export default function Today() {
   }, [user])
 
   const first = coach?.full_name?.split(' ')[0] || 'Coach'
-  const dateLabel = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })
+  const dateLabel = (businessDate ? new Date(businessDate + 'T00:00:00') : new Date()).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })
 
   // Open items, plus anything handled this session so it can still be unsent.
   const needs = rows
@@ -69,6 +69,8 @@ export default function Today() {
   const dueToday = rows.filter(r => r.todayDue && (r.athlete.user_id || r.todayLogged))
   const trainedToday = dueToday.filter(r => r.todayLogged).length
   const noProgram = rows.filter(r => r.noProgram)
+  // After a program ends nothing is due. Every day is due only for someone who never had one.
+  const everyDayDue = noProgram.filter(r => !r.athlete.calendar || r.athlete.calendar.state === 'never_assigned').length
 
   const completedToday = useMemo(
     () => feedback.filter(f => f.completed_date === today),
@@ -234,7 +236,7 @@ export default function Today() {
   const noProgramCard = noProgram.length > 0 && (
     <Card style={{ padding: 16 }}>
       <h2 style={{ fontSize: 15, fontWeight: 700 }}>{noProgram.length} athlete{noProgram.length === 1 ? ' has' : 's have'} no program</h2>
-      <p style={{ fontSize: 13, color: 'var(--mu2)', margin: '6px 0 14px', lineHeight: 1.5 }}>Until one is assigned, every day counts as due for their streak.</p>
+      <p style={{ fontSize: 13, color: 'var(--mu2)', margin: '6px 0 14px', lineHeight: 1.5 }}>{everyDayDue === noProgram.length ? 'Until one is assigned, every day counts as due for their streak.' : everyDayDue ? 'Nothing is due after a program ends. For anyone who never had one, every day counts as due.' : 'Nothing is due for them until one is assigned.'}</p>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <Button variant="primary" onClick={() => navigate('/athletes')}>Assign a program</Button>
         <Button onClick={() => navigate('/plan/programs')}>Browse programs</Button>

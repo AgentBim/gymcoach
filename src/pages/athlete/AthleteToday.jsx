@@ -4,7 +4,7 @@ import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
 import { useRunDraft } from '../../hooks/useRunDraft'
 import { WorkoutLoadState } from '../../components/WorkoutSessionStatus'
-import { buildWeek } from '../../lib/athleteWeek'
+import { buildWeek, programInWeek } from '../../lib/athleteWeek'
 import { fmtLong, fmtShort, mondayOfStr, daysBetween } from '../../lib/dates'
 import { shiftDateStr } from '../../lib/streaks'
 import { loggedWorkoutName } from '../../lib/workoutCompletion'
@@ -46,6 +46,8 @@ export default function AthleteToday() {
   const logged = p.feedbackByDate.get(today)
   const first = athlete.full_name.split(' ')[0]
   const programWeek = useMemo(() => {
+    // A personal day can be due with no program in force.
+    if (athlete.calendar) return athlete.calendar.runOn(today) ? `Week ${programInWeek(athlete, program, mondayOfStr(today)).week}` : ''
     if (!program || !athlete.program_started_on) return ''
     const mon = mondayOfStr(today)
     const diff = Math.round(daysBetween(mondayOfStr(athlete.program_started_on), mon) / 7)
@@ -101,7 +103,7 @@ export default function AthleteToday() {
       const w = plan.workout
       return (
         <Card style={{ padding: 18, border: '1px solid rgba(199,228,92,.35)' }}>
-          <Label style={{ marginBottom: 6 }}>Today{program ? ` · ${program.name} · ${programWeek}` : ''}</Label>
+          <Label style={{ marginBottom: 6 }}>Today{program && (programWeek || !athlete.calendar) ? ` · ${program.name} · ${programWeek}` : ''}</Label>
           <h2 style={{ fontFamily: 'var(--font-head)', fontSize: 32, fontWeight: 800 }}>{w.name}</h2>
           <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 13, color: 'var(--mu2)', margin: '8px 0 16px' }}>
             <span>{w.exercises} exercises</span>{w.prehab > 0 && <span>{w.prehab} prehab first</span>}<span>about {minutesFor(w)} min</span>

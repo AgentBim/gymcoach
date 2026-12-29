@@ -7,7 +7,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ athlete: null, net: null, tables: null, sent: [], supabase: {} }))
-vi.mock('../../lib/supabase', () => ({ supabase: api.supabase }))
+vi.mock('../../lib/supabase', async () => ({ supabase: (await import('../../lib/__tests__/support/liveDatabase')).withoutRuns(api.supabase) }))
 vi.mock('../../hooks/useAuth', () => ({ useAuth: () => ({ user: { id: 'user' } }) }))
 vi.mock('../../hooks/useAthleteAuth', () => ({ useAthleteAuth: () => ({ athlete: api.athlete }) }))
 vi.mock('../../components/ExerciseMedia', () => ({ default: () => null }))

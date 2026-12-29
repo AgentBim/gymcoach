@@ -1,7 +1,7 @@
 // What one athlete's week looks like to the coach: each day's plan (program or
 // personal override), whether it was done, and the headline stats. Pure, built
-// on streaks.js#resolveDay so it agrees with the portal and the streak.
-import { resolveDay, resolveProgramCell, shiftDateStr } from './streaks'
+// on streaks.js#dayFor so it agrees with the portal and the streak.
+import { beforeStart, dayFor, resolveProgramCell, shiftDateStr } from './streaks'
 import { mondayOfStr, DAY_SHORT, DAY_LONG, fmtMonthDay } from './dates'
 
 /**
@@ -16,7 +16,7 @@ export function buildWeek({ monday, athlete, program, cells, overrides, feedback
   return Array.from({ length: 7 }, (_, i) => {
     const date = shiftDateStr(monday, i)
     const ov = overrides && !ignoreOverrideDates.has(date) ? overrides : undefined
-    const d = resolveDay(date, program, athlete.program_started_on, cells, ov)
+    const d = dayFor(athlete, program, cells, ov, date)
     const log = feedbackByDate.get(date) || null
     let status
     if (log) status = 'done'
@@ -36,6 +36,19 @@ export function programWeekOf(athlete, program, monday) {
   if (!program || !athlete.program_started_on) return null
   if (monday < mondayOfStr(athlete.program_started_on)) return null
   return resolveProgramCell(athlete.program_started_on, program.duration_weeks, monday).week_number
+}
+
+/**
+ * The program to name a week after: { name, week, weeks }, or null. Past and
+ * coming weeks can belong to another program once the server calendar is on.
+ */
+export function programInWeek(athlete, program, monday) {
+  if (!athlete.calendar) {
+    const week = programWeekOf(athlete, program, monday)
+    return week && { name: program.name, week, weeks: program.duration_weeks }
+  }
+  const run = athlete.calendar.runInWeek(monday)
+  return run && { name: run.program_name, week: resolveProgramCell(run.starts_on, run.duration_weeks, monday).week_number, weeks: run.duration_weeks }
 }
 
 export function weekRange(monday) {
@@ -60,8 +73,8 @@ export function athleteStats({ feedback, athlete, program, cells, overrides, tod
   let doneDue = 0
   for (let i = 1; i <= 28; i++) {
     const date = shiftDateStr(today, -i)
-    if (program && athlete.program_started_on && date < athlete.program_started_on) break
-    const d = resolveDay(date, program, athlete.program_started_on, cells, overrides)
+    if (beforeStart(athlete, program, date)) break
+    const d = dayFor(athlete, program, cells, overrides, date)
     if (d.kind !== 'due') continue
     dueDays++
     if (dates.has(date)) doneDue++
@@ -89,10 +102,17 @@ export function weeklyTrend({ feedback, today, n = 5 }) {
 /** Done / total scheduled sessions in the current pass through the program. */
 export function programProgress({ athlete, program, cells, completedDates, today }) {
   if (!program || !athlete.program_started_on || athlete.program_started_on > today) return null
-  const total = [...cells.values()].filter(c => c.workout_id && (c.day_type || 'training') === 'training').length
   const startMonday = mondayOfStr(athlete.program_started_on)
   const diffWeeks = Math.round((new Date(mondayOfStr(today) + 'T00:00:00') - new Date(startMonday + 'T00:00:00')) / (7 * 86400000))
   const cycleStart = shiftDateStr(startMonday, Math.floor(diffWeeks / program.duration_weeks) * program.duration_weeks * 7)
-  const done = [...completedDates].filter(d => d >= cycleStart && d <= today).length
+  const run = athlete.calendar?.current
+  // Someone who joined mid-week, or a round cut short, is counted only on the
+  // days they were on the program.
+  const from = run && run.covers_from > cycleStart ? run.covers_from : cycleStart
+  const total = run
+    ? Array.from({ length: program.duration_weeks * 7 }, (_, i) => shiftDateStr(cycleStart, i))
+      .filter(d => d >= from && athlete.calendar.runOn(d) === run && dayFor(athlete, program, cells, undefined, d).kind === 'due').length
+    : [...cells.values()].filter(c => c.workout_id && (c.day_type || 'training') === 'training').length
+  const done = [...completedDates].filter(d => d >= from && d <= today).length
   return { done, total, week: resolveProgramCell(athlete.program_started_on, program.duration_weeks, today).week_number }
 }

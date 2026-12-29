@@ -3,7 +3,7 @@
 import { ATHLETE_PORTAL_PROFILE } from './athleteProfile'
 import { readAllRows } from './readAllRows'
 
-const META = 'id, name, archived_at, workout_exercises(id), workout_prehab(id)'
+export const WORKOUT_META = 'id, name, archived_at, workout_exercises(id), workout_prehab(id)'
 
 // How often to look for signal again after a failed refresh.
 export const RETRY_MS = 10000
@@ -26,7 +26,7 @@ export async function requireSession(client) {
   if (!data.session) throw Object.assign(new Error('Couldn’t check your login. Check your connection and try again.'), { offline: true })
 }
 
-function resultData(result, label) {
+export function resultData(result, label) {
   if (result.error) {
     const error = new Error(`Couldn’t load ${label}. Check your connection and try again.`)
     error.cause = result.error
@@ -73,10 +73,10 @@ export async function loadAthletePortal(client, athleteId, signal) {
   const programId = athlete.active_program_id
   const [programResult, daysResult, overridesResult, feedbackResult, assignmentsResult] = await Promise.all([
     programId ? client.from('programs').select('id, name, duration_weeks').eq('id', programId).maybeSingle().abortSignal(signal) : { data: null },
-    programId ? client.from('program_days').select(`week_number, day_of_week, day_type, workout_id, notes, workouts(${META})`).eq('program_id', programId).abortSignal(signal) : { data: [] },
-    client.from('athlete_day_overrides').select(`date, day_type, workout_id, notes, workouts(${META})`).eq('athlete_id', athlete.id).abortSignal(signal),
+    programId ? client.from('program_days').select(`week_number, day_of_week, day_type, workout_id, notes, workouts(${WORKOUT_META})`).eq('program_id', programId).abortSignal(signal) : { data: [] },
+    client.from('athlete_day_overrides').select(`date, day_type, workout_id, notes, workouts(${WORKOUT_META})`).eq('athlete_id', athlete.id).abortSignal(signal),
     readAllRows(() => client.from('workout_feedback').select('id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, completion_snapshot, submission_id, workouts(id, name)').eq('athlete_id', athlete.id).order('submitted_at', { ascending: false }).order('id'), signal).then(data => ({ data })),
-    client.from('workout_assignments').select(`workouts(${META})`).eq('athlete_id', athlete.id).is('revoked_at', null).gt('expires_at', new Date().toISOString()).abortSignal(signal),
+    client.from('workout_assignments').select(`workouts(${WORKOUT_META})`).eq('athlete_id', athlete.id).is('revoked_at', null).gt('expires_at', new Date().toISOString()).abortSignal(signal),
   ])
   const program = resultData(programResult, 'your program')
   if (programId && !program) throw new Error('Your assigned program is unavailable. Retry, or ask your coach to check your assignment.')

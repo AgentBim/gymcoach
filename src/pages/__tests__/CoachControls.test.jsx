@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), auth: {} }))
 const view = vi.hoisted(() => ({ mobile: false }))
-vi.mock('../../lib/supabase', () => ({ supabase: api }))
+vi.mock('../../lib/supabase', async () => ({ supabase: (await import('../../lib/__tests__/support/liveDatabase')).withoutRuns(api) }))
 vi.mock('../../hooks/useIsMobile', () => ({ useIsMobile: () => view.mobile }))
 vi.mock('../../hooks/useInboxCount', () => ({ useInboxCount: () => 0, notifyInboxChanged() {} }))
 vi.mock('../../lib/exerciseMedia', () => ({ hydrateExerciseMedia: async rows => rows }))

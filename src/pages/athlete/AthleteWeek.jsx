@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
-import { buildWeek, programWeekOf, weekRange } from '../../lib/athleteWeek'
+import { buildWeek, programInWeek, weekRange } from '../../lib/athleteWeek'
 import { mondayOfStr, fmtShort } from '../../lib/dates'
 import { shiftDateStr } from '../../lib/streaks'
 import { completionSummary, loggedWorkoutName } from '../../lib/workoutCompletion'
@@ -46,7 +46,7 @@ export default function AthleteWeek() {
 
   const monday = shiftDateStr(mondayOfStr(today), offset * 7)
   const days = buildWeek({ monday, athlete, program, cells: p.cells, overrides: p.overrides, feedbackByDate: p.feedbackByDate, today })
-  const weekNo = programWeekOf(athlete, program, monday)
+  const shown = programInWeek(athlete, program, monday)
   const dueDays = days.filter(d => d.kind === 'due')
   const doneDays = dueDays.filter(d => d.status === 'done').length
   const titleOf = d => (d.log ? loggedWorkoutName(d.log) : d.workoutId ? p.meta[d.workoutId]?.name || 'Workout unavailable' : d.kind === 'optional' ? 'Recovery' : d.source === 'free' ? 'Any workout' : 'Rest')
@@ -69,8 +69,8 @@ export default function AthleteWeek() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div>
-        <Label>{program ? program.name : 'Your week'}</Label>
-        <h1 style={{ fontFamily: 'var(--font-head)', fontSize: 34, fontWeight: 800, lineHeight: 1.05, marginTop: 4 }}>{program && weekNo ? `Week ${weekNo} of ${program.duration_weeks}` : 'This week'}</h1>
+        <Label>{(athlete.calendar ? shown : program)?.name || 'Your week'}</Label>
+        <h1 style={{ fontFamily: 'var(--font-head)', fontSize: 34, fontWeight: 800, lineHeight: 1.05, marginTop: 4 }}>{shown ? `Week ${shown.week} of ${shown.weeks}` : 'This week'}</h1>
         {dueDays.length > 0 && <div style={{ height: 6, borderRadius: 3, background: 'var(--br)', marginTop: 12 }}><div style={{ height: '100%', width: `${(doneDays / dueDays.length) * 100}%`, borderRadius: 3, background: 'var(--ac)' }} /></div>}
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, color: 'var(--mu2)', marginTop: 6 }}>
           <span>{offset === 0 ? `${doneDays} of ${dueDays.length} sessions done` : 'Starts Monday'}</span><span>{weekRange(monday)}</span>

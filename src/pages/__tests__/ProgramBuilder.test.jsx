@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }))
 const view = vi.hoisted(() => ({ mobile: false }))
-vi.mock('../../lib/supabase', () => ({ supabase: api }))
+vi.mock('../../lib/supabase', async () => ({ supabase: (await import('../../lib/__tests__/support/liveDatabase')).withoutRuns(api) }))
 vi.mock('../../hooks/useAuth', () => {
   const auth = { user: { id: 'coach' } }
   return { useAuth: () => auth }

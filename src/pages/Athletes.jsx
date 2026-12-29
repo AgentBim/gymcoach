@@ -34,7 +34,7 @@ export default function Athletes() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const { loading, hasData, error, rows, programs, reload } = useRoster(user?.id)
+  const { loading, hasData, error, rows, programs, reload, today } = useRoster(user?.id)
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [sel, setSel] = useState(() => new Set())
@@ -154,7 +154,7 @@ export default function Athletes() {
       </Page>
 
       {dialog === 'program' && (
-        <AssignProgramDialog athletes={selected.map(r => r.athlete)} programs={programs} coachId={user.id} onClose={() => setDialog(null)}
+        <AssignProgramDialog today={today} athletes={selected.map(r => r.athlete)} programs={programs} coachId={user.id} onClose={() => setDialog(null)}
           onDone={msg => { setToast(msg); clear(); reload() }} />
       )}
       {dialog === 'workout' && (

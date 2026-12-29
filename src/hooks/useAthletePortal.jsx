@@ -1,8 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
-import { computeBestStreak, isDueOnDate, resolveDay, todayLocal } from '../lib/streaks'
+import { computeBestStreak, dayFor, dueFor, todayFor, todayLocal } from '../lib/streaks'
 import { computeStreaks } from '../lib/streakData'
-import { loadAthleteMessages, loadAthletePortal, loadProblem, requireSession, RETRY_MS } from '../lib/athleteDataLoad'
+import { loadAthleteMessages, loadAthletePortal, loadProblem, WORKOUT_META, requireSession, RETRY_MS } from '../lib/athleteDataLoad'
+import { loadAthleteCalendar, loadCalendarWorkouts, readAthleteRuns, withCalendar } from '../lib/programCalendar'
+import { mondayOfStr } from '../lib/dates'
 import { useCollectionLoad } from './useCollectionLoad'
 
 const PortalContext = createContext(null)
@@ -11,11 +13,15 @@ export function AthletePortalProvider({ athlete, children }) {
   const athleteId = athlete?.id
   const load = useCallback(async signal => {
     await requireSession(supabase)
+    const reading = readAthleteRuns(supabase, athleteId, signal)
+    reading.catch(() => {}) // reported below, after the portal's own errors
     const raw = await loadAthletePortal(supabase, athleteId, signal)
-    const athleteRow = raw.athlete
-    const startedOn = athleteRow.program_started_on
+    const runs = await reading
+    const calendar = runs && await loadAthleteCalendar(supabase, runs, { logged: raw.feedback.map(f => f.completed_date).filter(Boolean) }, signal)
+    const athleteRow = withCalendar(raw.athlete, calendar)
     if (signal.aborted) throw new Error('Loading was interrupted. Please try again.')
-    const program = raw.program
+    const run = calendar?.current
+    const program = !calendar ? raw.program : run ? { id: run.program_id, name: run.program_name, duration_weeks: run.duration_weeks } : null
     const meta = {}
     const note = w => { if (w) meta[w.id] = { id: w.id, name: w.name, exercises: w.workout_exercises?.length || 0, prehab: w.workout_prehab?.length || 0, archived: !!w.archived_at } }
     const cells = new Map()
@@ -30,6 +36,8 @@ export function AthletePortalProvider({ athlete, children }) {
     })
     const assigned = raw.assignments.map(a => a.workouts).filter(w => w && !w.archived_at)
     assigned.forEach(note)
+    // Days of a run that has ended or not begun are not in the program above.
+    if (calendar) (await loadCalendarWorkouts(supabase, calendar, meta, WORKOUT_META, signal, mondayOfStr(calendar.today))).forEach(note)
     const feedback = raw.feedback
     const feedbackByDate = new Map()
     ;[...feedback].reverse().forEach(f => { if (f.completed_date) feedbackByDate.set(f.completed_date, f) })
@@ -37,8 +45,8 @@ export function AthletePortalProvider({ athlete, children }) {
     const programsById = new Map(program ? [[program.id, program]] : [])
     const daysByProgram = new Map(program ? [[program.id, cells]] : [])
     const streakInfo = computeStreaks([athleteRow], programsById, daysByProgram, new Map([[athleteId, completed]]), new Map([[athleteId, overrides]])).get(athleteId)
-    const dueCheck = d => isDueOnDate(d, program, startedOn, cells, overrides)
-    const today = todayLocal()
+    const dueCheck = d => dueFor(athleteRow, program, cells, overrides, d)
+    const today = todayFor(athleteRow)
     const best = Math.max(streakInfo.streak, computeBestStreak({ today, completedDates: completed, dueCheck }))
     return {
       today, athlete: athleteRow, program, cells, overrides, meta, assigned, feedback, feedbackByDate, completed,
@@ -91,7 +99,7 @@ export function AthletePortalProvider({ athlete, children }) {
     const readAt = thread?.athlete_read_at ? new Date(thread.athlete_read_at).getTime() : 0
     const coachUnread = messages.some(m => m.sender !== 'athlete' && new Date(m.created_at).getTime() > readAt)
     const planFor = date => {
-      const d = resolveDay(date, data.program, data.athlete.program_started_on, data.cells, data.overrides)
+      const d = dayFor(data.athlete, data.program, data.cells, data.overrides, date)
       const w = d.workoutId ? data.meta[d.workoutId] : null
       return { ...d, workout: w || null, name: w?.name || '' }
     }
