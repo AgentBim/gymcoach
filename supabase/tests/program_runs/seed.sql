@@ -17,8 +17,8 @@ exception when others then
 end;
 $$;
 
-create table run_test.clock (day date not null);
-insert into run_test.clock values ('2030-01-13');
+create table run_test.clock (day date not null, local_time time not null default '12:00');
+insert into run_test.clock (day) values ('2030-01-13');
 create table run_test.previews (key text primary key, id uuid not null);
 grant select, insert on run_test.previews to authenticated;
 create function run_test.preview_id(p_key text) returns uuid language sql stable as $$

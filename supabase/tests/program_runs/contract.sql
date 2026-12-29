@@ -8,8 +8,8 @@ select run_test.reject($$select chalkup_runs.configure('Invalid/Zone',false)$$,'
 select chalkup_runs.configure('America/La_Paz',false);
 select run_test.ok(chalkup_runs.today() = (statement_timestamp() at time zone 'America/La_Paz')::date, 'configured timezone');
 select run_test.reject($$select chalkup_runs.configure('America/La_Paz',true)$$,'PROGRAM_RUN_SCHEDULER','55000');
-create or replace function chalkup_runs.today() returns date language sql stable set search_path = '' as $$
-  select day from run_test.clock
+create or replace function chalkup_runs.event_time() returns timestamptz language sql stable set search_path = '' as $$
+  select (day + local_time) at time zone 'America/La_Paz' from run_test.clock
 $$;
 
 set role authenticated;
@@ -30,7 +30,11 @@ select run_test.ok((public.get_athlete_program_runs(run_test.id(11))#>>'{head,pr
 select run_test.ok(not (select due from public.get_athlete_program_schedule(run_test.id(11),'2030-01-07','2030-01-07')), 'short first week');
 select run_test.ok((public.get_athlete_program_runs(run_test.id(12))#>'{head,ends_on}') = 'null'::jsonb, 'near-end release repeats');
 select run_test.ok((public.get_athlete_program_runs(run_test.id(13))#>'{head,ends_on}') = 'null'::jsonb, 'already repeating stays repeating');
-select run_test.ok((public.get_athlete_program_runs(run_test.id(16))#>>'{head,starts_on}')::date = '2030-01-13', 'missing historic anchor is initialized');
+select run_test.ok((public.get_athlete_program_runs(run_test.id(16))->'head') @>
+  '{"starts_on":"2030-01-13","covers_from":"2030-01-13","ends_on":null,"effective_end":null,"ask":true,"prompt_on":null}',
+  'missing historic anchor is initialized as repeating and promptable');
+select run_test.ok((select due from public.get_athlete_program_schedule(run_test.id(16),'2030-01-21','2030-01-21')),
+  'repeating athlete with no historic anchor stays due after the inferred cycle');
 select run_test.ok((public.get_athlete_program_runs(run_test.id(14))->>'state') = 'never_assigned', 'no program remains free');
 select run_test.ok((select due from public.get_athlete_program_schedule(run_test.id(14),'2030-01-07','2030-01-07')), 'legacy free due behavior');
 select run_test.ok(not (select due from public.get_athlete_program_schedule(run_test.id(11),'2030-01-21','2030-01-21')), 'after-end program day is off');
@@ -55,6 +59,8 @@ $$;
 
 select run_test.reject($$select public.preview_program_run_choices(jsonb_build_array(pg_temp.choice(11,'finish')))$$,
   'PROGRAM_RUN_NOT_PROMPTED','55000');
+select run_test.ok(public.preview_program_run_choices(jsonb_build_array(pg_temp.choice(16,'repeat')))->'choices'->0->>'action' = 'repeat',
+  'coach can act on the unanchored cohort on release day');
 reset role;
 update run_test.clock set day = '2030-01-14';
 set role authenticated;
@@ -116,7 +122,7 @@ select run_test.ok((select due from public.get_athlete_program_schedule(run_test
 select run_test.ok((select count(*) from public.workout_feedback where id in (run_test.id(71),:'late_feedback',:'v2_id')) = 3,'deletion preserves feedback');
 reset role;
 
-update run_test.clock set day = '2030-01-26';
+update run_test.clock set day = '2030-01-26', local_time = '23:59';
 set role authenticated;
 select set_config('request.jwt.claim.sub',run_test.id(101)::text,false);
 select run_test.ok(public.submit_athlete_workout_feedback_v2(run_test.id(21),run_test.id(81),null,p_completed_date=>'2030-01-20') = :'v2_id',
@@ -124,10 +130,24 @@ select run_test.ok(public.submit_athlete_workout_feedback_v2(run_test.id(21),run
 select set_config('request.jwt.claim.sub',run_test.id(1)::text,false);
 select public.get_athlete_program_runs(run_test.id(19))#>>'{head,id}' as undo_run \gset
 update public.athletes set active_program_id = null, program_started_on = null where id = run_test.id(19);
+select run_test.ok((public.get_athlete_program_runs(run_test.id(19))#>>'{head,closed_at}')::timestamptz = '2030-01-27 03:59+00',
+  'closure timestamp uses the same clock as the business date');
 update public.athletes set active_program_id = run_test.id(43), program_started_on = '2030-01-13' where id = run_test.id(19);
 select run_test.ok(public.get_athlete_program_runs(run_test.id(19))#>>'{head,id}' = :'undo_run', 'legacy removal undo restores original run');
+update public.athletes set active_program_id = null, program_started_on = null where id = run_test.id(19);
 reset role;
-update run_test.clock set day = '2030-01-29';
+update run_test.clock set day = '2030-01-27', local_time = '00:01';
+set role authenticated;
+select set_config('request.jwt.claim.sub',run_test.id(1)::text,false);
+update public.athletes set active_program_id = run_test.id(43), program_started_on = '2030-01-13' where id = run_test.id(19);
+select run_test.ok((public.get_athlete_program_runs(run_test.id(19))->'head') @>
+  '{"covers_from":"2030-01-27","starts_on":"2030-01-13"}'
+  and public.get_athlete_program_runs(run_test.id(19))#>>'{head,id}' <> :'undo_run',
+  'after business midnight the legacy write creates a new run even on the same UTC date');
+select run_test.ok((select source = 'gap' and not due from public.get_athlete_program_schedule(run_test.id(19),'2030-01-26','2030-01-26')),
+  'next-day legacy reassignment preserves the uncovered date');
+reset role;
+update run_test.clock set day = '2030-01-29', local_time = '12:00';
 set role authenticated;
 select set_config('request.jwt.claim.sub',run_test.id(1)::text,false);
 select run_test.reject($$update public.programs set duration_weeks = 1 where id = run_test.id(43)$$,'PROGRAM_RUN_RETROACTIVE','22023');

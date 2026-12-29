@@ -250,7 +250,7 @@ begin
     and (chalkup_runs.last_day(r) < v_today or (r.covers_from <= v_today and r.activated_at is null))
   loop
     if v_run.activated_at is null and v_run.covers_from <= v_today then
-      update chalkup_runs.runs set activated_at = statement_timestamp() where id = v_run.id;
+      update chalkup_runs.runs set activated_at = chalkup_runs.event_time() where id = v_run.id;
       v_count := v_count + 1;
     end if;
     if chalkup_runs.last_day(v_run) < v_today then
@@ -302,6 +302,14 @@ begin
     -- Only first enable classifies the legacy population. Once the gate is on,
     -- configuration can be paused and resumed without reclassifying decisions.
     if not exists (select 1 from chalkup_runs.release) then
+      update chalkup_runs.runs r set
+        ends_on = case when chalkup_runs.normal_end(r.starts_on, r.duration_weeks) - v_today >= 7
+                  then chalkup_runs.normal_end(r.starts_on, r.duration_weeks) end,
+        ask = true, version = version + 1
+        where r.closed_at is null;
+
+      -- A missing legacy anchor says nothing about the first cycle. The new
+      -- anchor gives the calendar a date but leaves the cohort repeating.
       for v_athlete in select a.* from public.athletes a
         where a.active_program_id is not null and a.program_started_on is null
       loop
@@ -309,16 +317,11 @@ begin
           v_today, v_today, 'ask_repeating');
         perform chalkup_runs.project(v_athlete.id);
       end loop;
-      update chalkup_runs.runs r set
-        ends_on = case when chalkup_runs.normal_end(r.starts_on, r.duration_weeks) - v_today >= 7
-                  then chalkup_runs.normal_end(r.starts_on, r.duration_weeks) end,
-        ask = true, version = version + 1
-        where r.closed_at is null;
       select jsonb_build_object('finite', count(*) filter (where r.ends_on is not null),
           'ask_repeating', count(*) filter (where r.ends_on is null),
           'unassigned', (select count(*) from public.athletes a where a.active_program_id is null))
         into v_counts from chalkup_runs.runs r where r.closed_at is null;
-      insert into chalkup_runs.release values (statement_timestamp(), v_counts);
+      insert into chalkup_runs.release values (chalkup_runs.event_time(), v_counts);
     end if;
   end if;
   update chalkup_runs.settings set enabled = p_enabled;
@@ -326,9 +329,12 @@ begin
 end;
 $$;
 
+create function chalkup_runs.event_time() returns timestamptz
+language sql stable set search_path = '' as $$ select statement_timestamp() $$;
+
 create function chalkup_runs.today() returns date
 language sql stable set search_path = '' as $$
-  select (statement_timestamp() at time zone coalesce(timezone, current_setting('TimeZone')))::date
+  select (chalkup_runs.event_time() at time zone coalesce(timezone, current_setting('TimeZone')))::date
   from chalkup_runs.settings
 $$;
 
@@ -394,7 +400,7 @@ begin
       where c.workout_id is not null and c.day_type in ('training','recovery')
       on conflict (run_id, day) do nothing;
   end if;
-  update chalkup_runs.runs set stops_on = v_last, closed_at = statement_timestamp(),
+  update chalkup_runs.runs set stops_on = v_last, closed_at = chalkup_runs.event_time(),
     close_reason = p_reason, version = version + 1
     where id = p_run.id;
 end;
@@ -483,7 +489,7 @@ begin
   insert into chalkup_runs.runs (athlete_id, coach_id, program_id, program_name, duration_weeks,
     starts_on, covers_from, ends_on, ask, activated_at)
   values (p_athlete, p_program.coach_id, p_program.id, p_program.name, p_program.duration_weeks,
-    p_start, p_from, v_end, p_mode <> 'forever', case when p_from <= v_today then statement_timestamp() end)
+    p_start, p_from, v_end, p_mode <> 'forever', case when p_from <= v_today then chalkup_runs.event_time() end)
   returning * into v_run;
   return v_run;
 end;
@@ -821,7 +827,7 @@ insert into chalkup_runs.runs (athlete_id, coach_id, program_id, program_name, d
   starts_on, covers_from, ends_on, ask, activated_at)
 select a.id, a.coach_id, p.id, p.name, p.duration_weeks, a.program_started_on, a.program_started_on,
   chalkup_runs.normal_end(a.program_started_on, p.duration_weeks), true,
-  case when a.program_started_on <= chalkup_runs.today() then statement_timestamp() end
+  case when a.program_started_on <= chalkup_runs.today() then chalkup_runs.event_time() end
 from public.athletes a join public.programs p on p.id = a.active_program_id and p.coach_id = a.coach_id
 where a.program_started_on is not null;
 
