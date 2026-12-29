@@ -6,12 +6,15 @@ import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
 import { buildWeek, programWeekOf, weekRange } from '../../lib/athleteWeek'
 import { mondayOfStr, fmtShort } from '../../lib/dates'
 import { shiftDateStr } from '../../lib/streaks'
+import { completionSummary, loggedWorkoutName } from '../../lib/workoutCompletion'
 import { Button, Card, Chip, Dialog, Icon, Label, UndoToast } from '../../components/ui'
 import { CollectionStatus } from '../../components/CollectionLoading'
+import WorkoutCompletionReview from '../../components/WorkoutCompletionReview'
 
-function Exercises({ workoutId }) {
+function Exercises({ workoutId, snapshot }) {
   const { exercises, prehabExercises, loading, refreshing, error, reload, hasData, unavailable } = useWorkoutPreview(workoutId)
   if (loading || (error && !hasData)) return <CollectionStatus name="workout exercises" loading={loading} error={error} onRetry={reload} />
+  if (unavailable && completionSummary(snapshot)) return <WorkoutCompletionReview snapshot={snapshot} />
   if (unavailable) return <p style={{ fontSize: 13, color: 'var(--mu2)' }}>This workout is unavailable or you no longer have access.</p>
   return (
     <>
@@ -46,7 +49,7 @@ export default function AthleteWeek() {
   const weekNo = programWeekOf(athlete, program, monday)
   const dueDays = days.filter(d => d.kind === 'due')
   const doneDays = dueDays.filter(d => d.status === 'done').length
-  const titleOf = d => (d.log ? d.log.workouts?.name : d.workoutId ? p.meta[d.workoutId]?.name : d.kind === 'optional' ? 'Recovery' : d.source === 'free' ? 'Any workout' : 'Rest')
+  const titleOf = d => (d.log ? loggedWorkoutName(d.log) : d.workoutId ? p.meta[d.workoutId]?.name || 'Workout unavailable' : d.kind === 'optional' ? 'Recovery' : d.source === 'free' ? 'Any workout' : 'Rest')
   const pendingFor = date => p.requests.find(r => r.status === 'pending' && r.from_date === date)
 
   // Days the athlete could move to: upcoming, not the same day.
@@ -104,9 +107,9 @@ export default function AthleteWeek() {
               </button>
               {isOpen && (
                 <div style={{ padding: '0 16px 16px 66px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <Exercises workoutId={d.workoutId || d.log?.workout_id} />
+                  <Exercises workoutId={d.log?.workout_id || d.workoutId} snapshot={d.log?.completion_snapshot} />
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    {isToday && d.status === 'due' && d.workoutId && <Link to={`/athlete/run/${d.workoutId}`} style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, padding: '0 16px', borderRadius: 10, background: 'var(--ac)', color: 'var(--ac-ink)', fontWeight: 700, fontSize: 14 }}>Start now</Link>}
+                    {isToday && d.status === 'due' && p.meta[d.workoutId] && <Link to={`/athlete/run/${d.workoutId}`} style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, padding: '0 16px', borderRadius: 10, background: 'var(--ac)', color: 'var(--ac-ink)', fontWeight: 700, fontSize: 14 }}>Start now</Link>}
                     {canAsk && <Button onClick={() => { setAsk(d); setToDay(null); setError('') }}>Ask coach to move</Button>}
                   </div>
                 </div>

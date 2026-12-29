@@ -6,6 +6,7 @@ import { athleteStats } from '../../lib/athleteWeek'
 import { feelOf } from '../../lib/feel'
 import { fmtLong } from '../../lib/dates'
 import { resolveDay } from '../../lib/streaks'
+import { loggedWorkoutName } from '../../lib/workoutCompletion'
 import WorkoutCompletionReview from '../../components/WorkoutCompletionReview'
 import { Button, Card, Chip, Label } from '../../components/ui'
 
@@ -51,7 +52,7 @@ export default function AthleteProgress() {
   const kind = kindOf(sel)
   const feel = log && feelOf(log.emoji_rating)
   const reply = log && p.messages.find(m => m.sender === 'coach' && new Date(m.created_at) > new Date(log.submitted_at))
-  const title = log ? log.workouts?.name : kind === 'rest' ? 'Rest day' : kind === 'due' ? p.planFor(sel).name || 'Due today' : kind === 'miss' ? 'Not logged' : 'Coming up'
+  const title = log ? loggedWorkoutName(log) : kind === 'rest' ? 'Rest day' : kind === 'due' ? p.planFor(sel).name || 'Due today' : kind === 'miss' ? 'Not logged' : 'Coming up'
 
   const cellStyle = k => ({
     done: { background: 'var(--ac)', color: 'var(--ac-ink)', border: '1px solid var(--ac)' },
