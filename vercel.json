@@ -1,4 +1,9 @@
 {
+  "git": {
+    "deploymentEnabled": {
+      "AgentBim/chalkup-program-runs": false
+    }
+  },
   "rewrites": [
     {
       "source": "/(.*)",
