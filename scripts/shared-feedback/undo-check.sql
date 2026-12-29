@@ -8,10 +8,10 @@ where workout_id = share_test.id(33) \gset
 
 select share_test.ok(to_regnamespace('workout_share_private') is null
   and to_regprocedure('public.issue_scheduled_workout_share(uuid,uuid,date)') is null, 'undo removes new objects');
-select share_test.ok((select pg_get_functiondef(oid) = old.definition
-  and proacl is not distinct from old.proacl and proowner = old.proowner
-  from pg_proc join share_test.old_rpc old on true
-  where oid = 'public.submit_workout_feedback(text,text,integer,text,integer)'::regprocedure),
+select share_test.ok((select pg_get_functiondef(proc.oid) = old.definition
+  and proc.proacl is not distinct from old.proacl and proc.proowner = old.proowner
+  from pg_catalog.pg_proc proc cross join share_test.old_rpc old
+  where proc.oid = 'public.submit_workout_feedback(text,text,integer,text,integer)'::regprocedure),
   'undo restores previous RPC body, owner and ACL');
 select share_test.ok(
   (select jsonb_agg(to_jsonb(f) order by id) from public.workout_feedback f)

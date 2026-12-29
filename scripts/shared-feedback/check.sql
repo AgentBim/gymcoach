@@ -9,9 +9,9 @@ select share_test.ok(
   (select jsonb_agg(to_jsonb(a) order by id) from public.workout_assignments a)
     = (select jsonb_agg(to_jsonb(a) order by id) from share_test.old_assignments a),
   'migration left assignment links unchanged');
-select share_test.ok((select proacl is not distinct from old.proacl and proowner = old.proowner
-  from pg_proc join share_test.old_rpc old on true
-  where oid = 'public.submit_workout_feedback(text,text,integer,text,integer)'::regprocedure),
+select share_test.ok((select proc.proacl is not distinct from old.proacl and proc.proowner = old.proowner
+  from pg_catalog.pg_proc proc cross join share_test.old_rpc old
+  where proc.oid = 'public.submit_workout_feedback(text,text,integer,text,integer)'::regprocedure),
   'existing RPC owner and ACL preserved');
 select share_test.ok(not has_schema_privilege('anon', 'workout_share_private', 'usage')
   and not has_schema_privilege('authenticated', 'workout_share_private', 'usage')
@@ -57,6 +57,9 @@ select share_test.reject($$select public.issue_scheduled_workout_share(share_tes
 select share_test.reject('select * from workout_share_private.occurrences', 'permission denied%', '42501');
 select share_test.reject('select * from public.workout_feedback', 'permission denied%', '42501');
 select share_test.ok(public.get_shared_workout(:'scheduled_token') -> 'workout' ->> 'id' = share_test.id(21)::text, 'scheduled token opens through the existing read RPC');
+select share_test.ok(public.get_shared_workout(:'pre_rotation_token') is null, 'rotated-out URL no longer opens');
+select share_test.ok(public.get_shared_workout(repeat('b', 64)) -> 'workout' ->> 'id' = share_test.id(32)::text,
+  'replacement URL opens the same workout after rotation');
 select share_test.reject(format('select public.submit_workout_feedback(%L)', :'pre_rotation_token'), 'Assignment not found or expired');
 select share_test.reject($$select public.submit_workout_feedback('bad-token')$$, 'Invalid assignment token');
 select share_test.reject(format('select public.submit_workout_feedback(%L)', lpad(n::text, 64, '0')), 'Assignment not found or expired')

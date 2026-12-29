@@ -9,6 +9,14 @@ The existing `/share/<token>` URL, `get_shared_workout` read RPC, and `submit_wo
 - The current unique assignment per workout and athlete still applies. Issuance can create a fresh assignment, or return the same active scheduled token on retry. It refuses a pair with an existing generic, revoked, expired or differently dated assignment. A generic renewal that rotates the token has NULL occurrence attribution. Repeated scheduled shares for the same workout and athlete alongside existing assignments require a separate assignment lifecycle design. Deleting a prior assignment just to issue another link can detach historical feedback and should be avoided.
 - The assignment row lock and existing partial unique index keep one share submission per assignment, including simultaneous sends and a retry following a lost success response. The retry returns the existing “already been submitted” error consumed by `src/lib/sharedFeedback.js`. The portal's v2 submission ID and set snapshot flow are independent. Cross-channel deduplication for a share and a portal log on the same date is outside this migration.
 
+## Archived links and token rotation
+
+The existing `get_shared_workout` checks the assignment token, revocation and expiry. Its workout join has no archive predicate, so a pre-existing archived workout with an active assignment can still open via its URL. Migration 20261229010000 denies submit for that same link. The normal `archive_workouts` RPC sets the archive flag and revokes assignments, so those links stop opening through the existing revocation check.
+
+Roster renewal rejects an archived workout. For an eligible workout, renewal of a revoked or expired assignment replaces the token on the same assignment row. The old URL loses both read and submit access, the new URL opens the same workout as a generic assignment, and any prior feedback still occupies the same assignment's one submission slot. Athlete Hub's Undo restores revocation on the same token when it has not rotated. That restores the original date binding if the workout is eligible and the link has not expired.
+
+The removed-workout follow-up should make `get_shared_workout` reject archived workouts even if the assignment remains active. Preserve the read RPC signature, grants and payload, including exercise media. Check synthetic archived workouts with both active and revoked assignments, rotation on an eligible workout, and ordinary active URLs in the combined release before approval.
+
 ## Screen behavior and follow-up
 
 | Screen | Current behavior after migration |
@@ -76,4 +84,4 @@ node scripts/shared-feedback/run.mjs --isolated-rtx3070
 
 `setup.sql` layers synthetic rows and the relevant 17.6 catalog differences over the checked-in baseline fixture. `check.sql` applies the forward migration and checks original rows and grants, rightful and foreign athlete reads, foreign coach reads and issuance, anonymous uses and denied direct access, verified program and override dates, edits after issuance, expiration, revocation, archive, removal, ownership mismatch, legacy dates, token rotation and duplicate retries. The runner uses separate `psql` sessions and verifies a genuine lock wait before releasing the winning submission. `undo-check.sql` checks the restored function definition and ACL, all existing rows and assignment URLs, continued duplicate protection, and legacy writes after undo. The cluster can be discarded after collecting the result. PostgREST behavior, the browser and full sibling composition are outside this focused harness.
 
-Database tests are pending RTX validation. The draft's commit uses `[skip ci]` because the main-branch PR workflow includes database tests.
+The RTX 3070 reported a focused SQL pass after temporarily qualifying two ambiguous catalog assertions. Fresh validation of the committed fixes, rotation read assertions and complete runner is pending there. The draft commits use `[skip ci]` because the main-branch PR workflow includes database tests.
