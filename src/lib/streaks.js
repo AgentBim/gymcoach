@@ -81,7 +81,7 @@ export function resolveProgramCell(programStartedOn, durationWeeks, dateStr) {
  */
 export function resolveDay(dateStr, activeProgram, programStartedOn, programDaysByCell, overridesByDate) {
   const ov = overridesByDate && overridesByDate.get(dateStr)
-  if (ov) return classify(ov, 'override')
+  if (ov) return classifyCell(ov, 'override')
 
   if (!activeProgram || !programStartedOn) {
     return { kind: 'due', source: 'free', dayType: 'training', workoutId: null, notes: null } // no program = plain daily streak
@@ -94,10 +94,10 @@ export function resolveDay(dateStr, activeProgram, programStartedOn, programDays
   const { week_number, day_of_week } = resolveProgramCell(programStartedOn, activeProgram.duration_weeks, dateStr)
   const cell = programDaysByCell.get(`${week_number}:${day_of_week}`)
   if (!cell) return { kind: 'rest', source: 'program', dayType: 'rest', workoutId: null, notes: null }
-  return classify(cell, 'program')
+  return classifyCell(cell, 'program')
 }
 
-function classify(cell, source) {
+export function classifyCell(cell, source) {
   const dayType = cell.day_type || 'training'
   const workoutId = cell.workout_id || null
   const notes = cell.notes || null
@@ -114,8 +114,30 @@ function classify(cell, source) {
  * @returns { due: boolean, workoutId: string|null }
  */
 export function isDueOnDate(dateStr, activeProgram, programStartedOn, programDaysByCell, overridesByDate) {
-  const d = resolveDay(dateStr, activeProgram, programStartedOn, programDaysByCell, overridesByDate)
-  return d.kind === 'due' ? { due: true, workoutId: d.workoutId } : { due: false, workoutId: null }
+  return dueFrom(resolveDay(dateStr, activeProgram, programStartedOn, programDaysByCell, overridesByDate))
+}
+
+const dueFrom = d => d.kind === 'due' ? { due: true, workoutId: d.workoutId } : { due: false, workoutId: null }
+
+// Every screen asks these, so that all of them agree. An athlete row with a
+// `calendar` (programCalendar.js) is answered by the server's schedule and
+// business date; otherwise by repeating the program, as resolveDay does.
+export function dayFor(athlete, program, cells, overrides, dateStr) {
+  return athlete.calendar ? athlete.calendar.dayOn(dateStr) : resolveDay(dateStr, program, athlete.program_started_on, cells, overrides)
+}
+
+export function dueFor(athlete, program, cells, overrides, dateStr) {
+  return dueFrom(dayFor(athlete, program, cells, overrides, dateStr))
+}
+
+export function todayFor(athlete) {
+  return athlete?.calendar?.today || todayLocal()
+}
+
+/** Before the athlete was on a program, so never shown as missed. */
+export function beforeStart(athlete, program, dateStr) {
+  if (athlete.calendar) return athlete.calendar.beforeStart(dateStr)
+  return !!(program && athlete.program_started_on && dateStr < athlete.program_started_on)
 }
 
 /**

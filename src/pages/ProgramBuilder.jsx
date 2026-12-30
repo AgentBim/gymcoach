@@ -16,7 +16,8 @@ import ProgramToolsSheet from '../components/ProgramToolsSheet'
 import FullProgramModal from '../components/FullProgramModal'
 import UnsavedChanges from '../components/UnsavedChanges'
 import { MUSCLE_COLORS } from '../lib/theme'
-import { todayLocal } from '../lib/streaks'
+import { todayFor } from '../lib/streaks'
+import { loadRosterRuns, rosterCalendarIsOn } from '../lib/programCalendar'
 import { nextMondayStr, fmtShort } from '../lib/dates'
 import { impactForWeek, athleteWeek } from '../lib/programImpact'
 import { DAYS, buildSavePayload, cellKey, copyWeeks, draftPreview, parseCellKey, pruneDraftWorkouts, weekHasDays } from '../lib/programGenerator'
@@ -74,7 +75,6 @@ function ProgramEditor({ id }) {
   const { user } = useAuth()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const today = todayLocal()
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -130,13 +130,18 @@ function ProgramEditor({ id }) {
   // All of the coach's athletes. Saving waits for a current list, because it
   // decides whether the coach is asked who will see the change.
   const loadAthletes = useCallback(async signal => {
+    const asking = rosterCalendarIsOn(supabase, signal)
+    asking.catch(() => {}) // reported below, after the list's own error
     const { data, error: athletesError } = await supabase.from('athletes')
       .select('id, full_name, program_started_on, active_program_id').eq('coach_id', user.id).order('full_name').abortSignal(signal)
     if (athletesError || !Array.isArray(data)) throw new Error('Couldn’t load athletes.')
-    return data
-  }, [user?.id])
+    if (!await asking) return data
+    const roster = await loadRosterRuns(supabase, data, signal)
+    return roster.map(a => ({ ...a, programRuns: a.calendar.runs.filter(r => r.program_id === id && r.status !== 'closed') }))
+  }, [user?.id, id])
   const { data: athletes, hasData: hasAthletes, refreshing: athletesRefreshing, error: athletesError, reload: fetchAthletes } =
     useCollectionLoad(isEdit ? user?.id : null, loadAthletes, NO_ATHLETES)
+  const today = todayFor(athletes[0])
   const athletesReady = !isEdit || (hasAthletes && !athletesRefreshing && !athletesError)
 
   useEffect(() => { fetchWorkouts() }, [user, id])
@@ -159,7 +164,7 @@ function ProgramEditor({ id }) {
     () => buildSavePayload(days, draftWorkouts, weeks).p_workouts.filter(w => !w.id).length,
     [days, draftWorkouts, weeks]
   )
-  const onProgram = useMemo(() => athletes.filter(a => isEdit && a.active_program_id === id), [athletes, id, isEdit])
+  const onProgram = useMemo(() => athletes.filter(a => isEdit && (a.programRuns ? a.programRuns.length > 0 : a.active_program_id === id)), [athletes, id, isEdit])
 
   async function fetchWorkouts() {
     if (!user) return
@@ -625,8 +630,8 @@ function ProgramEditor({ id }) {
       {hasAthletes && <Button onClick={() => setAssignOpen(o => !o)} aria-expanded={assignOpen} icon={assignOpen ? 'check' : 'plus'} style={{ marginTop: 8, width: '100%' }}>{assignOpen ? 'Done' : 'Assign athletes'}</Button>}
       {hasAthletes && assignOpen && (
         <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {athletes.filter(a => a.active_program_id !== id).length === 0 && <div style={{ fontSize: 13, color: 'var(--mu2)', padding: 8 }}>Everyone is already on this program.</div>}
-          {athletes.filter(a => a.active_program_id !== id).map(a => (
+          {athletes.filter(a => !onProgram.includes(a)).length === 0 && <div style={{ fontSize: 13, color: 'var(--mu2)', padding: 8 }}>Everyone is already on this program.</div>}
+          {athletes.filter(a => !onProgram.includes(a)).map(a => (
             <button key={a.id} type="button" onClick={() => addAthlete(a)} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 44, padding: '0 6px', background: 'none', border: 'none', color: 'var(--tx)', cursor: 'pointer', textAlign: 'left' }}>
               <Avatar name={a.full_name} size={28} /><span style={{ flex: 1, fontSize: 13.5 }}>{a.full_name}</span><span style={{ fontSize: 12, color: 'var(--ac)', fontWeight: 600 }}>Add</span>
             </button>

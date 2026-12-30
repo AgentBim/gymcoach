@@ -2,7 +2,7 @@
 // coach screens show: week dots, streak, last trained, and the reasons an
 // athlete "needs you". Pure and React-free so Today, Athletes and the athlete
 // hub can't disagree. Due-ness always goes through streaks.js.
-import { isDueOnDate, resolveProgramCell, walkBackwardStreak, shiftDateStr } from './streaks'
+import { beforeStart, dueFor, resolveProgramCell, walkBackwardStreak, shiftDateStr } from './streaks'
 import { mondayOfStr, weekdayShort } from './dates'
 import { coachMessagedSince } from './inbox'
 
@@ -22,6 +22,13 @@ function lastTrainedLabel(dateStr, today) {
 }
 
 function programWeekLabel(athlete, program, today) {
+  if (athlete.calendar) {
+    const { current, queued } = athlete.calendar
+    if (!current) return queued ? 'STARTS ' + weekdayShort(queued.starts_on).toUpperCase() : ''
+    const anchor = current.round_from && current.round_from <= today ? current.round_from : current.starts_on
+    const { week_number } = resolveProgramCell(anchor, current.duration_weeks, today)
+    return 'WEEK ' + week_number + ' OF ' + current.duration_weeks
+  }
   if (!athlete.active_program_id || !program) return ''
   if (!athlete.program_started_on) return ''
   if (athlete.program_started_on > today) return `STARTS ${weekdayShort(athlete.program_started_on).toUpperCase()}`
@@ -35,13 +42,13 @@ function programWeekLabel(athlete, program, today) {
  */
 export function weekStates({ athlete, program, daysByCell, completed, today, overrides }) {
   const monday = mondayOfStr(today)
-  const startsLater = program && athlete.program_started_on && athlete.program_started_on > today
+  const startsLater = !athlete.calendar && program && athlete.program_started_on && athlete.program_started_on > today
   return Array.from({ length: 7 }, (_, i) => {
     const date = shiftDateStr(monday, i)
     const logged = completed.has(date)
     if (startsLater) return 'future'
-    if (program && athlete.program_started_on && date < athlete.program_started_on && !logged) return 'none'
-    const { due } = isDueOnDate(date, program, athlete.program_started_on, daysByCell, overrides)
+    if (beforeStart(athlete, program, date) && !logged) return 'none'
+    const { due } = dueFor(athlete, program, daysByCell, overrides, date)
     if (date > today) return due ? 'future' : 'rest'
     if (date === today) return logged ? 'done' : due ? 'today' : 'rest'
     return logged ? 'done' : due ? 'miss' : 'rest'
@@ -53,13 +60,26 @@ function recentMisses({ athlete, program, daysByCell, completed, today, override
   const misses = []
   for (let i = 1; i <= 14; i++) {
     const date = shiftDateStr(today, -i)
-    if (program && athlete.program_started_on && date < athlete.program_started_on) break
-    const { due } = isDueOnDate(date, program, athlete.program_started_on, daysByCell, overrides)
+    if (beforeStart(athlete, program, date)) break
+    const { due } = dueFor(athlete, program, daysByCell, overrides, date)
     if (!due) continue
     if (completed.has(date)) break
     misses.push(date)
   }
   return misses
+}
+
+/**
+ * Could days before `from` still change what a row says? Only while nothing
+ * was missed between `from` and where the streak is counted from: today, or
+ * the first of the days they just missed ("Streak ended at 12 days").
+ */
+export function streakReaches({ athlete, completed, today, from }) {
+  if (![...completed].some(d => d < from)) return false
+  const misses = recentMisses({ athlete, completed, today })
+  let d = misses.length >= 2 ? misses[misses.length - 1] : today
+  while ((d = shiftDateStr(d, -1)) >= from) if (dueFor(athlete, null, null, null, d).due && !completed.has(d)) return false
+  return true
 }
 
 function joinDays(names) {
@@ -88,7 +108,10 @@ export function buildRosterStatus({ athletes, programsById, daysByProgram, feedb
   })
 
   return athletes.map(athlete => {
-    const program = athlete.active_program_id ? programsById.get(athlete.active_program_id) || null : null
+    const run = athlete.calendar?.current || athlete.calendar?.queued
+    const program = athlete.calendar
+      ? run && { id: run.program_id, name: run.program_name, duration_weeks: run.duration_weeks }
+      : programsById.get(athlete.active_program_id) || null
     const daysByCell = program ? daysByProgram.get(program.id) || new Map() : new Map()
     const completed = completedBy.get(athlete.id) || new Set()
     const overrides = overridesMap.get(athlete.id)
@@ -104,7 +127,7 @@ export function buildRosterStatus({ athletes, programsById, daysByProgram, feedb
     if (misses.length >= 2) {
       const ordered = [...misses].reverse()
       const names = misses.length <= 3 ? joinDays(ordered.map(weekdayShort)) : `${misses.length} sessions in a row`
-      const before = walkBackwardStreak(misses[misses.length - 1], completed, d => isDueOnDate(d, program, athlete.program_started_on, daysByCell, overrides))
+      const before = walkBackwardStreak(misses[misses.length - 1], completed, d => dueFor(athlete, program, daysByCell, overrides, d))
       reasons.push({
         kind: 'missed', count: misses.length, chip: `Missed ${misses.length}`, tone: 'coral', since: `${misses[0]}T00:00:00`,
         reason: `Missed ${names}.${before > 0 ? ` Streak ended at ${before} ${before === 1 ? 'day' : 'days'}.` : ''}`,
@@ -134,7 +157,7 @@ export function buildRosterStatus({ athletes, programsById, daysByProgram, feedb
       program,
       programName: program?.name || '',
       weekLabel: programWeekLabel(athlete, program, today),
-      noProgram: !athlete.active_program_id,
+      noProgram: athlete.calendar ? !run : !athlete.active_program_id,
       invitePending: !athlete.user_id && !!athlete.invite_token,
       streak: s.streak,
       todayDue: s.todayDue,

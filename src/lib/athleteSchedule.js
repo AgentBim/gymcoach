@@ -2,9 +2,20 @@
 // the workout names they reference. Used where a screen needs "what is X
 // doing on date D" for a single athlete, e.g. a schedule request in the Inbox.
 import { supabase } from './supabase'
-import { resolveDay } from './streaks'
+import { dayFor } from './streaks'
+import { calendarIsOn, loadAthleteCalendar, loadCalendarWorkouts, readAthleteRuns, withCalendar } from './programCalendar'
 
-export async function loadAthleteSchedule(athleteId) {
+/** @param date the day the screen will ask planFor about */
+export async function loadAthleteSchedule(athleteId, date) {
+  const reading = readAthleteRuns(supabase, athleteId)
+  reading.catch(() => {}) // reported below, after the athlete's own errors
+  const dated = async runs => {
+    const calendar = await loadAthleteCalendar(supabase, runs, { only: date })
+    const row = calendar.days.get(date)
+    const workouts = row.workout_name ? [] : await loadCalendarWorkouts(supabase, calendar, {}, 'id, name')
+    return { athlete: withCalendar({ id: athleteId }, calendar), names: Object.fromEntries(workouts.map(w => [w.id, w.name])) }
+  }
+  if (calendarIsOn()) return dated(await reading)
   const { data: athlete, error } = await supabase.from('athletes').select('id, full_name, active_program_id, program_started_on, current_streak').eq('id', athleteId).single()
   if (error || !athlete) throw new Error('Could not load the athlete schedule.')
   const [progRes, daysRes, ovRes] = await Promise.all([
@@ -26,11 +37,12 @@ export async function loadAthleteSchedule(athleteId) {
     overrides.set(o.date, { day_type: o.day_type, workout_id: o.workout_id, notes: o.notes })
     if (o.workouts) names[o.workouts.id] = o.workouts.name
   })
-  return { athlete, program: progRes.data || null, cells, overrides, names }
+  const runs = await reading
+  return runs ? dated(runs) : { athlete, program: progRes.data || null, cells, overrides, names }
 }
 
 /** What the athlete is scheduled to do on a date: { kind, workoutId, name }. */
 export function planFor(schedule, date) {
-  const d = resolveDay(date, schedule.program, schedule.athlete.program_started_on, schedule.cells, schedule.overrides)
-  return { kind: d.kind, workoutId: d.workoutId, name: d.workoutId ? schedule.names[d.workoutId] || 'Workout' : '' }
+  const d = dayFor(schedule.athlete, schedule.program, schedule.cells, schedule.overrides, date)
+  return { kind: d.kind, workoutId: d.workoutId, name: d.workoutId ? d.workoutName || schedule.names[d.workoutId] || 'Workout' : '' }
 }

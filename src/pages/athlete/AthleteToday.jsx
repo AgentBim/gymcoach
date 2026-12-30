@@ -4,9 +4,10 @@ import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
 import { useRunDraft } from '../../hooks/useRunDraft'
 import { WorkoutLoadState } from '../../components/WorkoutSessionStatus'
-import { buildWeek } from '../../lib/athleteWeek'
+import { buildWeek, programInWeek } from '../../lib/athleteWeek'
 import { fmtLong, fmtShort, mondayOfStr, daysBetween } from '../../lib/dates'
 import { shiftDateStr } from '../../lib/streaks'
+import { loggedWorkoutName } from '../../lib/workoutCompletion'
 import { Avatar, Button, Card, Chip, Dot, Icon, Label } from '../../components/ui'
 
 const minutesFor = w => Math.max(5, Math.round((w.exercises * 6) + (w.prehab * 3)))
@@ -45,6 +46,8 @@ export default function AthleteToday() {
   const logged = p.feedbackByDate.get(today)
   const first = athlete.full_name.split(' ')[0]
   const programWeek = useMemo(() => {
+    // A personal day can be due with no program in force.
+    if (athlete.calendar) return athlete.calendar.current ? `Week ${programInWeek(athlete, program, mondayOfStr(today)).week}` : ''
     if (!program || !athlete.program_started_on) return ''
     const mon = mondayOfStr(today)
     const diff = Math.round(daysBetween(mondayOfStr(athlete.program_started_on), mon) / 7)
@@ -56,7 +59,7 @@ export default function AthleteToday() {
     for (let i = 1; i <= 21; i++) {
       const date = shiftDateStr(today, i)
       const d = p.planFor(date)
-      if (d.kind === 'due' && d.workout) return { date, ...d }
+      if (d.kind === 'due' && d.name) return { date, ...d }
     }
     return null
   }, [p.planFor, today])
@@ -90,7 +93,7 @@ export default function AthleteToday() {
         <Card style={{ padding: 18 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <span style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(199,228,92,.14)', color: 'var(--ac)', display: 'grid', placeItems: 'center' }}><Icon name="check" size={22} strokeWidth={2.4} /></span>
-            <div><div style={{ fontSize: 16, fontWeight: 700 }}>{logged.workouts?.name || 'Workout'} logged</div><div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 2 }}>Your streak is {p.streak} days. Your coach sees this today.</div></div>
+            <div><div style={{ fontSize: 16, fontWeight: 700 }}>{loggedWorkoutName(logged)} logged</div><div style={{ fontSize: 13, color: 'var(--mu2)', marginTop: 2 }}>Your streak is {p.streak} days. Your coach sees this today.</div></div>
           </div>
           <p style={{ fontSize: 13, color: 'var(--mu2)', lineHeight: 1.5, marginTop: 12 }}>Today's workout is logged. This app currently logs one workout per day.</p>
         </Card>
@@ -100,7 +103,7 @@ export default function AthleteToday() {
       const w = plan.workout
       return (
         <Card style={{ padding: 18, border: '1px solid rgba(199,228,92,.35)' }}>
-          <Label style={{ marginBottom: 6 }}>Today{program ? ` · ${program.name} · ${programWeek}` : ''}</Label>
+          <Label style={{ marginBottom: 6 }}>Today{program && (programWeek || !athlete.calendar) ? ` · ${program.name} · ${programWeek}` : ''}</Label>
           <h2 style={{ fontFamily: 'var(--font-head)', fontSize: 32, fontWeight: 800 }}>{w.name}</h2>
           <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 13, color: 'var(--mu2)', margin: '8px 0 16px' }}>
             <span>{w.exercises} exercises</span>{w.prehab > 0 && <span>{w.prehab} prehab first</span>}<span>about {minutesFor(w)} min</span>
@@ -141,8 +144,8 @@ export default function AthleteToday() {
   const nextCard = (!logged && plan.kind !== 'due') || logged ? next && (
     <Card style={{ padding: 18 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between' }}><Label>Next up · {fmtShort(next.date)}</Label><span style={{ fontSize: 12, color: 'var(--mu2)' }}>{daysBetween(today, next.date) === 1 ? 'Tomorrow' : `In ${daysBetween(today, next.date)} days`}</span></div>
-      <div style={{ fontSize: 20, fontWeight: 700, margin: '8px 0 2px' }}>{next.workout.name}</div>
-      <div style={{ fontSize: 13, color: 'var(--mu2)' }}>{next.workout.exercises} exercises{next.workout.prehab > 0 ? ` · ${next.workout.prehab} prehab` : ''} · about {minutesFor(next.workout)} min</div>
+      <div style={{ fontSize: 20, fontWeight: 700, margin: '8px 0 2px' }}>{next.name}</div>
+      {next.workout && <div style={{ fontSize: 13, color: 'var(--mu2)' }}>{next.workout.exercises} exercises{next.workout.prehab > 0 ? ` · ${next.workout.prehab} prehab` : ''} · about {minutesFor(next.workout)} min</div>}
       <Link to="/athlete/week" style={{ display: 'inline-block', marginTop: 10, fontSize: 13.5, fontWeight: 600, color: 'var(--ac)' }}>See the full week</Link>
     </Card>
   ) : null

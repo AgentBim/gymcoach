@@ -24,6 +24,7 @@ import AthleteToday from '../athlete/AthleteToday'
 import { clearRun, readRun, runItems, runPrescriptionSignature, writeRun } from '../../lib/runState'
 
 const date = '2026-11-29'
+const OFFLINE = Object.assign(new Error('Offline'), { offline: true })
 const workoutId = 'workout'
 let root, host, router, owner, serial = 0
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
@@ -45,7 +46,7 @@ function completePreview() {
       { id: 'm2', exercise_id: hold.id, exercises: hold, sets: 2, reps: null, duration_seconds: 20, rest_seconds: 0 },
     ],
     prehabExercises: [{ id: 'p1', exercise_id: warmup.id, exercises: warmup, sets: 1, reps: 6, duration_seconds: null, rest_seconds: 20 }],
-    ready: true, loading: false, refreshing: false, error: null, hasData: true, unavailable: false, reload: vi.fn(),
+    ready: true, loading: false, refreshing: false, error: null, failed: null, hasData: true, unavailable: false, reload: vi.fn(),
   }
 }
 function seed(done, feedback = { feel: null, rpe: null, note: '' }) {
@@ -78,7 +79,7 @@ beforeEach(() => {
   const meta = { id: workoutId, name: 'Athlete session', exercises: 2, prehab: 1 }
   api.portal = {
     athlete, today: date, program: null, coachName: 'Sam Coach', streak: 0, ready: true, error: null, loading: false, refreshing: false, hasData: true,
-    feedbackByDate: new Map(), feedback: [], messages: [], requests: [], assigned: [meta], cells: new Map(), overrides: new Map(), meta: { [workoutId]: meta },
+    openWorkouts: new Map(), problem: null, failed: null, feedbackByDate: new Map(), feedback: [], messages: [], requests: [], assigned: [meta], cells: new Map(), overrides: new Map(), meta: { [workoutId]: meta },
     planFor: day => day === date ? { kind: 'due', workoutId, workout: meta, name: meta.name } : { kind: 'rest', workoutId: null, workout: null },
     refresh: vi.fn().mockResolvedValue(true),
   }
@@ -154,17 +155,18 @@ describe('athlete set tracking and keyboard flow', () => {
     expect(readRun(...owner).hold).toBeNull()
     expect(readRun(...owner).done.em2).toBe(0)
   })
-  it('shows Retry for a failed prescription and blocks marking sets on a stale snapshot', async () => {
+  it('shows Retry for a failed prescription and blocks a workout that never loaded, then keeps going when a refresh fails', async () => {
     const good = api.preview
-    api.preview = { ...good, workout: null, exercises: [], prehabExercises: [], ready: false, hasData: false, error: new Error('Offline'), reload: vi.fn(() => { api.preview = good; api.listeners.forEach(listener => listener()); return Promise.resolve(true) }) }
+    api.preview = { ...good, workout: null, exercises: [], prehabExercises: [], ready: false, hasData: false, error: new Error('Offline'), failed: OFFLINE, reload: vi.fn(() => { api.preview = good; api.listeners.forEach(listener => listener()); return Promise.resolve(true) }) }
+    api.portal = { ...api.portal, ready: false, problem: 'offline' }
     await mount()
     expect(document.body.textContent).toContain('Your full workout could not be loaded')
     expect(document.querySelector('[role="progressbar"]')).toBeNull()
     await click(button('Retry workout'))
     expect(setButton('Warm Up', 1).disabled).toBe(false)
-    await publish({ preview: { ...good, error: new Error('Offline'), ready: false } })
-    expect(setButton('Warm Up', 1).disabled).toBe(true)
-    expect(button('Review and finish early').disabled).toBe(true)
+    await publish({ preview: { ...good, error: OFFLINE, failed: OFFLINE, ready: false } })
+    expect(setButton('Warm Up', 1).disabled).toBe(false)
+    expect(button('Review and finish early').disabled).toBe(false)
   })
 })
 
@@ -228,7 +230,7 @@ describe('athlete workout review and delivery', () => {
     await mount('finish'); await click(document.querySelector('input[type="checkbox"]')); await click(sendButton())
     const originalPayload = api.rpc.mock.calls[0][1]
     expect(document.body.textContent).toContain('could not confirm delivery')
-    await publish({ preview: { ...api.preview, workout: null, exercises: [], prehabExercises: [], hasData: false, ready: false, error: new Error('Offline') } })
+    await publish({ preview: { ...api.preview, workout: null, exercises: [], prehabExercises: [], hasData: false, ready: false, error: OFFLINE, failed: OFFLINE } })
     expect(button('Retry saved submission').disabled).toBe(false)
     await click(button('Save and return to Today')); await click(button('Confirm saved submission'))
     expect(document.body.textContent).toContain('Confirm saved submission')
@@ -356,11 +358,11 @@ describe('when the coach changes a workout in progress', () => {
   it('waits for a good load before moving anything', async () => {
     seed({ pp1: 1, em1: 2 })
     const saved = readRun(...owner)
-    api.preview = { ...resave(moreHolds), ready: false, error: new Error('Offline') }
+    api.preview = { ...resave(moreHolds), ready: false, error: OFFLINE, failed: OFFLINE }
     await mount()
     expect(readRun(...owner)).toEqual(saved)
     expect(setButton('Glute Bridge', 3).disabled).toBe(true)
-    await publish({ preview: { ...api.preview, ready: true, error: null } })
+    await publish({ preview: { ...api.preview, ready: true, error: null, failed: null } })
     expect(readRun(...owner).done).toEqual({ 'pv2-p0': 1, 'ev2-m0': 2 })
   })
   it('says so when a saved version can’t be read, and starts clean', async () => {

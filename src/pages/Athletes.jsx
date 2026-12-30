@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useRoster } from '../lib/useRoster'
+import { fmtShort } from '../lib/dates'
 import { Avatar, Button, Card, Chip, DotLegend, EmptyState, Icon, Label, Page, PageHeader, Pill, PillRow, SearchBox, UndoToast, WeekDots } from '../components/ui'
 import AssignProgramDialog from '../components/AssignProgramDialog'
 import AssignWorkoutDialog from '../components/AssignWorkoutDialog'
@@ -34,7 +35,7 @@ export default function Athletes() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const { loading, hasData, error, rows, programs, reload } = useRoster(user?.id)
+  const { loading, hasData, error, rows, programs, reload, today } = useRoster(user?.id)
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [sel, setSel] = useState(() => new Set())
@@ -60,7 +61,11 @@ export default function Athletes() {
 
   const programCell = r => r.noProgram
     ? <span style={{ fontSize: 13, color: 'var(--mu)' }}>Not assigned</span>
-    : <span><span style={{ display: 'block', fontSize: 13.5, fontWeight: 600 }}>{r.programName}</span>{r.weekLabel && <span style={{ display: 'block', fontFamily: 'var(--mono)', fontSize: 10.5, letterSpacing: '.06em', color: 'var(--mu)', marginTop: 2 }}>{r.weekLabel}</span>}</span>
+    : <span><span style={{ display: 'block', fontSize: 13.5, fontWeight: 600 }}>{r.programName}</span>{r.weekLabel && <span style={{ display: 'block', fontFamily: 'var(--mono)', fontSize: 10.5, letterSpacing: '.06em', color: 'var(--mu)', marginTop: 2 }}>{r.weekLabel}</span>}{r.athlete.calendar?.current && r.athlete.calendar.queued && (
+      <span style={{ display: 'block', fontSize: 12, color: 'var(--mu2)' }}>
+        Next up: {r.athlete.calendar.queued.program_name} &middot; {fmtShort(r.athlete.calendar.queued.starts_on)}
+      </span>
+    )}</span>
   const streakCell = r => (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 14, fontWeight: 700, color: r.streak > 0 ? 'var(--tx)' : 'var(--mu2)' }}>
       {r.streak > 2 && <Icon name="flame" size={16} style={{ color: 'var(--ac)' }} />}{r.streak}
@@ -154,7 +159,7 @@ export default function Athletes() {
       </Page>
 
       {dialog === 'program' && (
-        <AssignProgramDialog athletes={selected.map(r => r.athlete)} programs={programs} coachId={user.id} onClose={() => setDialog(null)}
+        <AssignProgramDialog today={today} athletes={selected.map(r => r.athlete)} programs={programs} coachId={user.id} onClose={() => setDialog(null)}
           onDone={msg => { setToast(msg); clear(); reload() }} />
       )}
       {dialog === 'workout' && (

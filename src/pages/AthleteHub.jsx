@@ -15,9 +15,10 @@ import { useWorkoutPreview } from '../lib/useWorkoutPreview'
 import { useAthleteStreak } from '../hooks/useAthleteStreak'
 import { CannotRestore, useUndoToast } from '../hooks/useUndoToast'
 import UnsavedChanges from '../components/UnsavedChanges'
-import { todayLocal, shiftDateStr } from '../lib/streaks'
+import { shiftDateStr, todayFor, todayLocal } from '../lib/streaks'
+import { loadAthleteCalendar, loadCalendarWorkouts, readAthleteRuns, withCalendar } from '../lib/programCalendar'
 import { nextMondayStr, mondayOfStr, fmtShort, fmtMonthDay } from '../lib/dates'
-import { athleteStats, buildWeek, programProgress, programWeekOf, weekRange, weeklyTrend } from '../lib/athleteWeek'
+import { athleteStats, buildWeek, programInWeek, programProgress, weekRange, weeklyTrend } from '../lib/athleteWeek'
 import { feelOf } from '../lib/rosterStatus'
 import { Avatar, Button, Card, Chip, Dialog, EmptyState, Icon, Label, Page, Segmented } from '../components/ui'
 
@@ -53,13 +54,13 @@ export default function AthleteHub() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const today = todayLocal()
   const streakState = useAthleteStreak(id)
   const streak = streakState.hasData ? streakState.streak : null
 
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
   const [athlete, setAthlete] = useState(null)
+  const today = todayFor(athlete)
   const [programs, setPrograms] = useState([])
   const [cells, setCells] = useState(new Map())
   const [overrides, setOverrides] = useState(new Map())
@@ -83,13 +84,19 @@ export default function AthleteHub() {
   const { toast, say, offerUndo } = useUndoToast()
   const [inviteCopied, setInviteCopied] = useState(false)
 
+  const dated = useRef(false)
   const load = useCallback(async () => {
     if (!user) return
-    const { data: a, error: athleteError } = await loadCoachAthlete(supabase, id, user.id)
+    const reading = readAthleteRuns(supabase, id)
+    reading.catch(() => {}) // reported below, after the page's own errors
+    const { data: loaded, error: athleteError } = await loadCoachAthlete(supabase, id, user.id)
+    let a = loaded
     if (!a) { setLoadError(NOT_FOUND.has(athleteError?.code) ? null : athleteError); setLoading(false); return }
+    let runs
+    try { runs = await reading } catch (error) { setLoadError(error); setLoading(false); return }
     const [progRes, daysRes, ovRes, fbRes, asRes, woRes, msgRes] = await Promise.all([
       supabase.from('programs').select('id, name, duration_weeks').eq('coach_id', user.id).order('name'),
-      a.active_program_id
+      !runs && a.active_program_id
         ? supabase.from('program_days').select('week_number, day_of_week, day_type, workout_id, notes, workouts(id, name)').eq('program_id', a.active_program_id)
         : Promise.resolve({ data: [] }),
       supabase.from('athlete_day_overrides').select('date, day_type, workout_id, notes, workouts(id, name)').eq('athlete_id', id),
@@ -118,6 +125,18 @@ export default function AthleteHub() {
     })
     ;(fbRes.data || []).forEach(f => { if (f.workouts) nm[f.workouts.id] = f.workouts.name })
     ;(woRes.data || []).forEach(w => { nm[w.id] = w.name })
+    try {
+      if (runs) {
+        const logged = (fbRes.data || []).map(f => f.completed_date).filter(Boolean)
+        const calendar = await loadAthleteCalendar(supabase, runs, { logged })
+        const workouts = await loadCalendarWorkouts(supabase, calendar, nm, 'id, name')
+        workouts.forEach(w => { nm[w.id] = w.name })
+        // The business date can differ from this device's. Start on it, once.
+        if (!dated.current) setDay(d => d === todayLocal() ? calendar.today : d)
+        dated.current = true
+        a = withCalendar(a, calendar)
+      }
+    } catch (calendarError) { setLoadError(calendarError); setLoading(false); return }
     setAthlete(a)
     setPrograms(progRes.data || [])
     setCells(cellMap)
@@ -132,7 +151,11 @@ export default function AthleteHub() {
 
   useEffect(() => { load() }, [load])
 
-  const program = useMemo(() => programs.find(p => p.id === athlete?.active_program_id) || null, [programs, athlete])
+  const current = athlete?.calendar?.current
+  const queued = athlete?.calendar?.queued
+  const program = athlete?.calendar
+    ? current && { id: current.program_id, name: current.program_name, duration_weeks: current.duration_weeks }
+    : programs.find(p => p.id === athlete?.active_program_id) || null
   const feedbackByDate = useMemo(() => {
     const m = new Map()
     ;[...feedback].reverse().forEach(f => { if (f.completed_date) m.set(f.completed_date, f) })
@@ -150,19 +173,25 @@ export default function AthleteHub() {
   }, [overrides, pending])
 
   const week = useMemo(() => athlete ? buildWeek({
-    monday, athlete, program, cells, overrides: adjusting ? effOverrides : overrides, feedbackByDate, today, ignoreOverrideDates: adjusting ? ignore : new Set(),
-  }) : [], [athlete, program, cells, overrides, effOverrides, ignore, adjusting, monday, feedbackByDate, today])
+    monday, program,
+    athlete: adjusting && athlete.calendar ? { ...athlete, calendar: athlete.calendar.withChanges(pending) } : athlete,
+    cells, overrides: adjusting ? effOverrides : overrides, feedbackByDate, today, ignoreOverrideDates: adjusting ? ignore : new Set(),
+  }) : [], [athlete, program, cells, overrides, effOverrides, ignore, adjusting, monday, feedbackByDate, today, pending])
 
   const stats = athlete ? athleteStats({ feedback, athlete, program, cells, overrides, today }) : null
   const trend = useMemo(() => weeklyTrend({ feedback, today }), [feedback, today])
   const progress = athlete ? programProgress({ athlete, program, cells, completedDates, today }) : null
-  const weekNo = athlete ? programWeekOf(athlete, program, monday) : null
+  const shown = athlete ? programInWeek(athlete, program, monday) : null
+  const runEnd = current?.effective_end
+  const programStart = current?.starts_on ?? athlete?.program_started_on
+  // Every day is due only for someone who has never had a program.
+  const hadProgram = !!athlete?.calendar && athlete.calendar.state !== 'never_assigned'
   const hasUpcomingOverrides = [...overrides.keys()].some(d => d >= today)
   const first = athlete?.full_name?.split(' ')[0] || ''
 
   const pick = week.find(d => d.date === day) || week[0]
   const nameOf = wid => (wid ? names[wid] || 'Workout' : '')
-  const titleOf = d => d.log ? nameOf(d.log.workout_id) || d.log.workouts?.name : d.kind === 'rest' ? (d.dayType === 'recovery' ? 'Recovery' : 'Rest') : (nameOf(d.workoutId) || (d.source === 'free' ? 'Any workout' : d.dayType === 'recovery' ? 'Recovery' : 'Rest'))
+  const titleOf = d => d.log ? nameOf(d.log.workout_id) || d.log.workouts?.name : d.kind === 'rest' ? (d.dayType === 'recovery' ? 'Recovery' : 'Rest') : (d.workoutName || nameOf(d.workoutId) || (d.source === 'free' ? 'Any workout' : d.dayType === 'recovery' ? 'Recovery' : 'Rest'))
 
   function gotoWeek(next) {
     setOffset(next)
@@ -337,10 +366,10 @@ export default function AthleteHub() {
     <Card>
       <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <button type="button" aria-label="Previous week" onClick={() => gotoWeek(offset - 1)} disabled={weekNo === null && offset <= -4}
+          <button type="button" aria-label="Previous week" onClick={() => gotoWeek(offset - 1)} disabled={!shown && offset <= -4}
             style={navBtn}><Icon name="back" size={16} /></button>
           <div style={{ minWidth: 120 }}>
-            <div style={{ fontSize: 15, fontWeight: 700 }}>{weekNo ? `Week ${weekNo} of ${program.duration_weeks}` : offset === 0 ? 'This week' : 'Week'}</div>
+            <div style={{ fontSize: 15, fontWeight: 700 }}>{shown ? `Week ${shown.week} of ${shown.weeks}` : offset === 0 ? 'This week' : 'Week'}</div>
             <div style={{ fontSize: 12, color: 'var(--mu2)' }}>{weekRange(monday)}</div>
           </div>
           <button type="button" aria-label="Next week" onClick={() => gotoWeek(offset + 1)} disabled={offset >= 8} style={navBtn}><Icon name="forward" size={16} /></button>
@@ -452,7 +481,7 @@ export default function AthleteHub() {
         <>
           <div style={{ fontSize: 16, fontWeight: 700 }}>{program.name}</div>
           <div style={{ fontSize: 12.5, color: 'var(--mu2)', marginTop: 2 }}>
-            {athlete.program_started_on > today ? `Starts ${fmtShort(athlete.program_started_on)}` : `Started ${fmtShort(athlete.program_started_on)}`} · repeats every {program.duration_weeks} weeks
+            {programStart > today ? `Starts ${fmtShort(programStart)}` : `Started ${fmtShort(programStart)}`} · {runEnd ? `ends ${fmtShort(runEnd)}` : `repeats every ${program.duration_weeks} weeks`}
           </div>
           {progress && (
             <div style={{ marginTop: 12 }}>
@@ -461,9 +490,10 @@ export default function AthleteHub() {
             </div>
           )}
         </>
-      ) : <p style={{ fontSize: 13.5, color: 'var(--mu2)', lineHeight: 1.5 }}>No program, so every day counts toward {first}'s streak.</p>}
+      ) : <p style={{ fontSize: 13.5, color: 'var(--mu2)', lineHeight: 1.5 }}>{hadProgram ? `No program right now, so nothing is due. ${first}'s streak is kept.` : `No program, so every day counts toward ${first}'s streak.`}</p>}
       <div style={{ display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
         {program && <Button size="sm" onClick={() => navigate(`/plan/programs/${program.id}`)}>Open program</Button>}
+        {queued && <p style={{ fontSize: 13.5 }}>Next up: {queued.program_name} &middot; Starts {fmtShort(queued.starts_on)}</p>}
         <Button size="sm" onClick={() => { setPickProgram(athlete.active_program_id); openDialog('program') }}>Change</Button>
         {program && <Button size="sm" onClick={() => { setShiftDate(athlete.program_started_on || today); setError(''); setDialog('shift') }}>Shift start</Button>}
       </div>
@@ -584,7 +614,7 @@ export default function AthleteHub() {
         <Dialog title="Change program" subtitle={`${first} keeps their history. The new program starts next Monday, ${fmtShort(nextMondayStr(today))}.`} onClose={closeDialog} busy={busy}
           footer={<><Button onClick={closeDialog}>Cancel</Button><Button variant="primary" onClick={changeProgram} disabled={busy}>{busy ? 'Saving…' : 'Save change'}</Button></>}>
           <div role="radiogroup" aria-label="Program" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {[...programs.map(p => ({ id: p.id, name: p.name, meta: `${p.duration_weeks} weeks` })), { id: null, name: 'No program', meta: `Every day counts toward ${first}'s streak` }].map(g => {
+            {[...programs.map(p => ({ id: p.id, name: p.name, meta: `${p.duration_weeks} weeks` })), { id: null, name: 'No program', meta: hadProgram ? 'Nothing is due until you assign one' : `Every day counts toward ${first}'s streak` }].map(g => {
               const on = pickProgram === g.id
               return (
                 <button key={g.id || 'none'} type="button" role="radio" aria-checked={on} onClick={() => setPickProgram(g.id)}

@@ -3,12 +3,34 @@
 import { ATHLETE_PORTAL_PROFILE } from './athleteProfile'
 import { readAllRows } from './readAllRows'
 
-const META = 'id, name, archived_at, workout_exercises(id), workout_prehab(id)'
+export const WORKOUT_META = 'id, name, archived_at, workout_exercises(id), workout_prehab(id)'
 
-function resultData(result, label) {
+// How often to look for signal again after a failed refresh.
+export const RETRY_MS = 10000
+
+// Replies that mean the server would not accept this login.
+const REFUSED = /^(42501|PGRST30[123])$/
+
+// Why a load failed: 'offline' if the server never answered, 'denied' if it
+// answered that this person may not see it, otherwise 'other'.
+export function loadProblem(error) {
+  if (!error) return null
+  if (error.denied) return 'denied'
+  return error.offline || (error.cause && !error.cause.code) ? 'offline' : 'other'
+}
+
+// With an expired login and no signal to renew it, supabase-js sends requests
+// as a stranger, who is shown nothing. That would look like lost access.
+export async function requireSession(client) {
+  const { data } = await client.auth.getSession()
+  if (!data.session) throw Object.assign(new Error('Couldn’t check your login. Check your connection and try again.'), { offline: true })
+}
+
+export function resultData(result, label) {
   if (result.error) {
     const error = new Error(`Couldn’t load ${label}. Check your connection and try again.`)
     error.cause = result.error
+    error.denied = REFUSED.test(result.error.code || '')
     throw error
   }
   return result.data
@@ -44,17 +66,17 @@ export async function loadWorkoutPreview(client, workoutId, hydrate, signal) {
   return { workout, exercises: media.exercises, prehabExercises: media.prehab }
 }
 
-export async function loadAthletePortal(client, athleteId, signal) {
+export async function loadAthletePortal(client, athleteId, signal, { authoritative = false } = {}) {
   const athlete = resultData(await client.from('athletes').select(ATHLETE_PORTAL_PROFILE)
     .eq('id', athleteId).maybeSingle().abortSignal(signal), 'your athlete profile')
-  if (!athlete) throw new Error('Your athlete profile is unavailable. Sign in again or ask your coach to check your access.')
-  const programId = athlete.active_program_id
+  if (!athlete) throw Object.assign(new Error('Your athlete profile is unavailable. Sign in again or ask your coach to check your access.'), { denied: true })
+  const programId = authoritative ? null : athlete.active_program_id
   const [programResult, daysResult, overridesResult, feedbackResult, assignmentsResult] = await Promise.all([
     programId ? client.from('programs').select('id, name, duration_weeks').eq('id', programId).maybeSingle().abortSignal(signal) : { data: null },
-    programId ? client.from('program_days').select(`week_number, day_of_week, day_type, workout_id, notes, workouts(${META})`).eq('program_id', programId).abortSignal(signal) : { data: [] },
-    client.from('athlete_day_overrides').select(`date, day_type, workout_id, notes, workouts(${META})`).eq('athlete_id', athlete.id).abortSignal(signal),
+    programId ? client.from('program_days').select(`week_number, day_of_week, day_type, workout_id, notes, workouts(${WORKOUT_META})`).eq('program_id', programId).abortSignal(signal) : { data: [] },
+    client.from('athlete_day_overrides').select(`date, day_type, workout_id, notes, workouts(${WORKOUT_META})`).eq('athlete_id', athlete.id).abortSignal(signal),
     readAllRows(() => client.from('workout_feedback').select('id, workout_id, completed_date, submitted_at, rpe, emoji_rating, notes, exercises_completed, exercises_total, completion_snapshot, submission_id, workouts(id, name)').eq('athlete_id', athlete.id).order('submitted_at', { ascending: false }).order('id'), signal).then(data => ({ data })),
-    client.from('workout_assignments').select(`workouts(${META})`).eq('athlete_id', athlete.id).is('revoked_at', null).gt('expires_at', new Date().toISOString()).abortSignal(signal),
+    client.from('workout_assignments').select(`workouts(${WORKOUT_META})`).eq('athlete_id', athlete.id).is('revoked_at', null).gt('expires_at', new Date().toISOString()).abortSignal(signal),
   ])
   const program = resultData(programResult, 'your program')
   if (programId && !program) throw new Error('Your assigned program is unavailable. Retry, or ask your coach to check your assignment.')

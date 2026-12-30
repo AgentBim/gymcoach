@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { withoutRuns } from './support/liveDatabase'
 import { liveDates, loadWorkoutReach, nameSome, resolveReach } from '../workoutReach'
 
 // Local noon on Wed 2026-10-14. Mondays: Oct 5, Oct 12.
@@ -65,7 +66,7 @@ describe('loadWorkoutReach', () => {
       : (...args) => { calls.push([method, ...args]); return query } })
     return query
   } })
-  const load = failing => { client.calls = {}; return loadWorkoutReach(client(failing), { workoutId: 'w', coachId: 'c' }) }
+  const load = failing => { client.calls = {}; return loadWorkoutReach(withoutRuns(client(failing)), { workoutId: 'w', coachId: 'c' }) }
 
   it('asks only for assignments that are neither removed nor expired', async () => {
     vi.useFakeTimers({ now })

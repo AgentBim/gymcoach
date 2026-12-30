@@ -5,7 +5,8 @@ import { useAthletePortal } from '../../hooks/useAthletePortal'
 import { athleteStats } from '../../lib/athleteWeek'
 import { feelOf } from '../../lib/feel'
 import { fmtLong } from '../../lib/dates'
-import { resolveDay } from '../../lib/streaks'
+import { beforeStart, dayFor } from '../../lib/streaks'
+import { loggedWorkoutName } from '../../lib/workoutCompletion'
 import WorkoutCompletionReview from '../../components/WorkoutCompletionReview'
 import { Button, Card, Chip, Label } from '../../components/ui'
 
@@ -36,11 +37,12 @@ export default function AthleteProgress() {
   const stats = useMemo(() => athleteStats({ feedback: p.feedback, athlete, program, cells: p.cells, overrides: p.overrides, today }), [p.feedback, athlete, program, p.cells, p.overrides, today])
 
   // Nothing was due before they started: the program's start, else their first log.
-  const firstDate = program && athlete.program_started_on ? athlete.program_started_on : [...p.feedbackByDate.keys()].sort()[0] || today
+  const hasStart = athlete.calendar ? athlete.calendar.historyFrom : program && athlete.program_started_on
+  const firstLog = [...p.feedbackByDate.keys()].sort()[0] || today
   const kindOf = date => {
     if (p.feedbackByDate.has(date)) return 'done'
-    if (date < firstDate) return 'rest'
-    const d = resolveDay(date, program, athlete.program_started_on, p.cells, p.overrides)
+    if (hasStart ? beforeStart(athlete, program, date) : date < firstLog) return 'rest'
+    const d = dayFor(athlete, program, p.cells, p.overrides, date)
     if (d.kind !== 'due') return 'rest'
     return date < today ? 'miss' : date === today ? 'due' : 'fut'
   }
@@ -51,7 +53,7 @@ export default function AthleteProgress() {
   const kind = kindOf(sel)
   const feel = log && feelOf(log.emoji_rating)
   const reply = log && p.messages.find(m => m.sender === 'coach' && new Date(m.created_at) > new Date(log.submitted_at))
-  const title = log ? log.workouts?.name : kind === 'rest' ? 'Rest day' : kind === 'due' ? p.planFor(sel).name || 'Due today' : kind === 'miss' ? 'Not logged' : 'Coming up'
+  const title = log ? loggedWorkoutName(log) : kind === 'rest' ? 'Rest day' : kind === 'due' ? p.planFor(sel).name || 'Due today' : kind === 'miss' ? 'Not logged' : 'Coming up'
 
   const cellStyle = k => ({
     done: { background: 'var(--ac)', color: 'var(--ac-ink)', border: '1px solid var(--ac)' },

@@ -8,8 +8,7 @@ const cellType = c => c?.day_type || 'training'
 
 // Bulk "Assign a program" from the Athletes table: choose when it starts and
 // which program, see who it replaces and what each athlete sees first.
-export default function AssignProgramDialog({ athletes, programs, coachId, onClose, onDone }) {
-  const today = todayLocal()
+export default function AssignProgramDialog({ athletes, programs, coachId, today = todayLocal(), onClose, onDone }) {
   const monday = nextMondayStr(today)
   const [start, setStart] = useState('mon')
   const [pick, setPick] = useState(programs[0]?.id || null)

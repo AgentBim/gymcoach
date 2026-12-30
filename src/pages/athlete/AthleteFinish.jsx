@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAthletePortal } from '../../hooks/useAthletePortal'
-import { useWorkoutPreview } from '../../lib/useWorkoutPreview'
+import { useOpenWorkout } from '../../hooks/useOpenWorkout'
 import { useRunDraft } from '../../hooks/useRunDraft'
 import { useCoachUpdate } from '../../hooks/useCoachUpdate'
 import { CoachMark, CoachUpdateNotice } from '../../components/CoachUpdateNotice'
@@ -18,6 +18,9 @@ import './workout-session.css'
 const FEELS = [['easy', 'Too easy', 'Could do more'], ['good', 'Good', 'Just right'], ['hard', 'Challenging', 'Had to work'], ['veryhard', 'Very hard', 'Near my limit']]
 const SERVER_REJECTION = /^(P0|22|23|42|42501)/
 const OUTDATED = /prescription changed/i
+// Removed, expired or unscheduled: the server gives one reason for all of them.
+const UNAVAILABLE = /no longer available to this athlete/i
+const GONE = 'Not sent. This workout was removed or has expired, so it can’t be logged.'
 
 function Stat({ value, label }) {
   return <div style={{ flex: 1, padding: '12px 6px', border: '1px solid var(--br)', borderRadius: 14, textAlign: 'center' }}><div style={{ fontFamily: 'var(--font-head)', fontSize: 26, fontWeight: 800 }}>{value}</div><Label>{label}</Label></div>
@@ -32,8 +35,8 @@ export default function AthleteFinish() {
 
 function WorkoutReview({ workoutId, date, p }) {
   const navigate = useNavigate()
-  const preview = useWorkoutPreview(workoutId)
-  const { workout, exercises, prehabExercises, ready, reload } = preview
+  const preview = useOpenWorkout(workoutId, p)
+  const { workout, exercises, prehabExercises, ready, reload, problem } = preview
   const draft = useRunDraft(p.athlete.id, date, workoutId)
   const [status, setStatus] = useState('editing')
   const [error, setError] = useState('')
@@ -122,7 +125,10 @@ function WorkoutReview({ workoutId, date, p }) {
         // The coach saved after this page loaded. Loading it again carries the sets over.
         if (rejected && OUTDATED.test(e.message)) { setStatus('editing'); setOutdated(true); setError('Not sent, because your coach changed this workout. Check your sets, then send it again.'); void reload(); return }
         setStatus('failed')
-        setError(rejected ? `${e.message || 'Your workout could not be sent.'} Your draft is saved. Review your workout and try again.` : 'We could not confirm delivery. Your saved submission is ready to retry safely; it will not create a duplicate.')
+        if (rejected && UNAVAILABLE.test(e.message)) { setError(GONE); return }
+        // Only P0001 messages are written for people. The rest is database wording.
+        const reason = e.code === 'P0001' && e.message ? e.message.replace(/[^.!?]$/, '$&.') : 'Your workout could not be sent.'
+        setError(rejected ? `${reason} Your draft is saved. Review your workout and try again.` : 'We could not confirm delivery. Your saved submission is ready to retry safely; it will not create a duplicate.')
       }
     } finally {
       clearTimeout(timeout); inFlight.current = false
@@ -142,12 +148,15 @@ function WorkoutReview({ workoutId, date, p }) {
     const completed = saved.p_completion.items.reduce((n, it) => n + it.completed_sets, 0)
     return <div className="workout-session">
       <UnsavedChanges saving={sending} noun="workout feedback" />
-      <main className="workout-review-body"><h1 ref={pendingHeading} tabIndex={-1} style={{ fontFamily: 'var(--font-head)', fontSize: 34 }}>Confirm saved submission</h1>{sending && <p role="status">Sending your workout…</p>}<p style={{ lineHeight: 1.6 }}>Your reviewed workout is saved with {completed} of {total} sets complete. Retry to confirm delivery before changing it. Retrying will not log a second workout.</p>{changed && items.length > 0 && <p style={{ lineHeight: 1.6 }}>Your coach has changed this workout since. If this submission did not arrive, you will keep your sets for the exercises that stayed the same.</p>}<DraftStatus draft={draft} />
+      <main className="workout-review-body"><h1 ref={pendingHeading} tabIndex={-1} style={{ fontFamily: 'var(--font-head)', fontSize: 34 }}>Confirm saved submission</h1>{sending && <p role="status">Sending your workout…</p>}<p style={{ lineHeight: 1.6 }}>Your reviewed workout is saved with {completed} of {total} sets complete. Retry to confirm delivery before changing it. Retrying will not log a second workout.</p>{changed && items.length > 0 && <p style={{ lineHeight: 1.6 }}>Your coach has changed this workout since. If this submission did not arrive, you will keep your sets for the exercises that stayed the same.</p>}<DraftStatus draft={draft} problem={p.problem} />
         {saved.p_emoji_rating && <p>How it felt: {FEELS.find(([key]) => key === saved.p_emoji_rating)?.[1]}</p>}{saved.p_rpe && <p>Effort: {saved.p_rpe}/10</p>}{saved.p_notes && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{saved.p_notes}</p>}
         {error && <p role="alert" style={{ color: '#E2695A', lineHeight: 1.5 }}>{error}</p>}
-      </main><footer className="workout-review-footer"><div className="workout-session-footer-inner" style={{ display: 'grid', gap: 8 }}><Button variant="primary" onClick={send} disabled={sending || !p.ready} style={{ minHeight: 52 }}>{sending ? 'Sending…' : 'Retry saved submission'}</Button><Button disabled={sending} onClick={() => navigate('/athlete')} style={{ minHeight: 48 }}>Save and return to Today</Button></div></footer>
+      </main><footer className="workout-review-footer"><div className="workout-session-footer-inner" style={{ display: 'grid', gap: 8 }}><Button variant="primary" onClick={send} disabled={sending || !p.ready} style={{ minHeight: 52 }}>{sending ? 'Sending…' : p.problem === 'offline' ? 'Waiting for signal' : 'Retry saved submission'}</Button><Button disabled={sending} onClick={() => navigate('/athlete')} style={{ minHeight: 48 }}>Save and return to Today</Button></div></footer>
     </div>
   }
+  const goneHelp = error === GONE && <>{draft.storageStatus === 'device' && ' Your sets are still saved on this device.'} Message your coach if you think this is a mistake.</>
+  const openInbox = goneHelp && <Button onClick={() => navigate('/athlete/coach')} style={{ minHeight: 48 }}>Open Coach inbox</Button>
+  if (goneHelp && !workout) return <div className="workout-load-state"><p role="alert">{error}{goneHelp}</p>{openInbox}<Link to="/athlete">Back to Today</Link></div>
   if (preview.loading || !workout || !items.length || (!preview.hasData && preview.error)) return <WorkoutLoadState {...preview} />
 
   return <div className="workout-session">
@@ -155,8 +164,8 @@ function WorkoutReview({ workoutId, date, p }) {
     <main className="workout-review-body">
       <Button onClick={() => navigate(`/athlete/run/${workoutId}?date=${date}`)} disabled={sending} style={{ alignSelf: 'flex-start', minHeight: 44 }}><Icon name="back" size={18} />Return to workout</Button>
       <div><Label>{date === p.today ? 'Today' : date}</Label><h1 style={{ fontFamily: 'var(--font-head)', fontSize: 34, marginTop: 6 }}>{early ? 'Review unfinished workout' : 'Review workout'}</h1><p style={{ fontSize: 16, marginTop: 8 }}>{workout.name}</p><p style={{ fontSize: 14, color: 'var(--mu2)', lineHeight: 1.5, marginTop: 6 }}>{early ? `${t.totalSets - t.doneSets} sets remain. You can return to finish them, or send this as an early finish.` : 'All sets are complete. Review your feedback before sending.'}</p></div>
-      <DraftStatus draft={draft} />
-      {preview.error && <div className="workout-session-notice" role="alert">Could not refresh the full workout. Retry before sending.<br /><Button onClick={reload}>Retry workout</Button></div>}
+      <DraftStatus draft={draft} problem={problem} />
+      {preview.failed && problem !== 'offline' && p.problem !== 'denied' && <div className="workout-session-notice" role="alert">Could not refresh the full workout. Retry before sending.<br /><Button onClick={reload}>Retry workout</Button></div>}
       {!changed && <CoachUpdateNotice update={state.coachUpdate} lead={outdated && 'Not sent.'} />}
       <div style={{ display: 'flex', gap: 8 }}><Stat value={`${t.doneSets}/${t.totalSets}`} label="Sets" /><Stat value={`${minutes}m`} label="Elapsed time" /><Stat value={t.prehabTotal ? `${t.prehabDone}/${t.prehabTotal}` : '–'} label="Prehab sets" /></div>
       <section aria-label="Set review"><h2 style={{ fontSize: 16, marginBottom: 10 }}>What your coach will see</h2><ul className="workout-review-summary">{items.map(it => <li key={it.key}><span>{it.name}<small style={{ display: 'block', color: 'var(--mu2)' }}>{it.group}{!(state.done[it.key] > 0) ? ' · skipped' : (state.done[it.key] || 0) < it.sets ? ' · unfinished' : ' · complete'}</small>{(state.done[it.key] || 0) < it.sets && <CoachMark mark={state.coachUpdate?.marks[it.key]} />}</span><span>{Math.min(state.done[it.key] || 0, it.sets)}/{it.sets} sets</span></li>)}</ul></section>
@@ -167,8 +176,9 @@ function WorkoutReview({ workoutId, date, p }) {
       </fieldset>
       {early && !pending && <label className="workout-review-confirm"><input type="checkbox" checked={confirmedEarly} onChange={e => setAgreedTo(e.target.checked ? unfinished : null)} disabled={sending} /><span>{t.doneSets === 0 ? 'I am ending this workout without completing any sets.' : `I am finishing early with ${t.doneSets} of ${t.totalSets} sets complete.`} My coach will see the unfinished work. This still counts toward my streak.</span></label>}
       {pending && !sending && <p className="workout-session-notice" role="status">A saved submission is awaiting confirmation. Retry to confirm delivery before changing this workout.</p>}
-      {error && <p role="alert" style={{ color: '#E2695A', fontSize: 14, lineHeight: 1.5 }}>{error}</p>}
+      {error && <p role="alert" style={{ color: '#E2695A', fontSize: 14, lineHeight: 1.5 }}>{error}{goneHelp}</p>}
+      {openInbox}
     </main>
-    <footer className="workout-review-footer"><div className="workout-session-footer-inner"><Button variant="primary" onClick={send} disabled={sending || !p.ready || (!pending && (!ready || changed || !t.totalSets || (!feel && !rpe) || (early && !confirmedEarly)))} style={{ width: '100%', minHeight: 52, fontSize: 15 }}>{sending ? 'Sending…' : pending ? 'Retry saved submission' : `Send to Coach ${first}`}</Button><p className="workout-footer-help">{pending ? 'Retrying is safe and will not log a second workout.' : !feel && !rpe ? 'Pick how it felt or an effort number to send.' : 'Your sets and feedback are sent together.'}</p></div></footer>
+    <footer className="workout-review-footer"><div className="workout-session-footer-inner"><Button variant="primary" onClick={send} disabled={sending || !p.ready || (!pending && (!ready || changed || !t.totalSets || (!feel && !rpe) || (early && !confirmedEarly)))} style={{ width: '100%', minHeight: 52, fontSize: 15 }}>{sending ? 'Sending…' : problem === 'offline' ? 'Waiting for signal' : pending ? 'Retry saved submission' : `Send to Coach ${first}`}</Button><p className="workout-footer-help">{problem === 'offline' ? 'You can send as soon as signal is back.' : pending ? 'Retrying is safe and will not log a second workout.' : !feel && !rpe ? 'Pick how it felt or an effort number to send.' : 'Your sets and feedback are sent together.'}</p></div></footer>
   </div>
 }

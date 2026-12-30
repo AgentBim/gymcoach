@@ -90,7 +90,7 @@ function ThreadView({ thread, today, onBack, onChanged, setToast }) {
     setSchedule(null)
     setScheduleError('')
     let active = true
-    if (req) loadAthleteSchedule(athlete.id)
+    if (req) loadAthleteSchedule(athlete.id, req.from_date)
       .then(schedule => { if (active) setSchedule({ ...schedule, requestId: req.id }) })
       .catch(error => { if (active) setScheduleError(error.message) })
     return () => { active = false }
@@ -117,7 +117,7 @@ function ThreadView({ thread, today, onBack, onChanged, setToast }) {
   }
   async function resolve(action) {
     setBusy(true)
-    const { error } = await supabase.rpc('resolve_schedule_request', { p_request_id: req.id, p_action: action, p_workout_id: fromPlan?.workoutId || null, p_today: today })
+    const { error } = await supabase.rpc('resolve_schedule_request', { p_request_id: req.id, p_action: action, p_workout_id: fromPlan?.workoutId || null, p_today: schedule?.athlete.calendar?.today || today })
     setBusy(false)
     if (error) { setToast({ message: error.message }); return }
     notifyInboxChanged()
