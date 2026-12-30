@@ -49,7 +49,7 @@ export default function AthleteWeek() {
   const shown = programInWeek(athlete, program, monday)
   const dueDays = days.filter(d => d.kind === 'due')
   const doneDays = dueDays.filter(d => d.status === 'done').length
-  const titleOf = d => (d.log ? loggedWorkoutName(d.log) : d.workoutId ? p.meta[d.workoutId]?.name || 'Workout unavailable' : d.kind === 'optional' ? 'Recovery' : d.source === 'free' ? 'Any workout' : 'Rest')
+  const titleOf = d => (d.log ? loggedWorkoutName(d.log) : d.workoutId ? d.workoutName || p.meta[d.workoutId]?.name || 'Workout unavailable' : d.kind === 'optional' ? 'Recovery' : d.source === 'free' ? 'Any workout' : 'Rest')
   const pendingFor = date => p.requests.find(r => r.status === 'pending' && r.from_date === date)
 
   // Days the athlete could move to: upcoming, not the same day.

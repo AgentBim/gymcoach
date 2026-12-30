@@ -47,7 +47,7 @@ export default function AthleteToday() {
   const first = athlete.full_name.split(' ')[0]
   const programWeek = useMemo(() => {
     // A personal day can be due with no program in force.
-    if (athlete.calendar) return athlete.calendar.runOn(today) ? `Week ${programInWeek(athlete, program, mondayOfStr(today)).week}` : ''
+    if (athlete.calendar) return athlete.calendar.current ? `Week ${programInWeek(athlete, program, mondayOfStr(today)).week}` : ''
     if (!program || !athlete.program_started_on) return ''
     const mon = mondayOfStr(today)
     const diff = Math.round(daysBetween(mondayOfStr(athlete.program_started_on), mon) / 7)
@@ -59,7 +59,7 @@ export default function AthleteToday() {
     for (let i = 1; i <= 21; i++) {
       const date = shiftDateStr(today, i)
       const d = p.planFor(date)
-      if (d.kind === 'due' && d.workout) return { date, ...d }
+      if (d.kind === 'due' && d.name) return { date, ...d }
     }
     return null
   }, [p.planFor, today])
@@ -144,8 +144,8 @@ export default function AthleteToday() {
   const nextCard = (!logged && plan.kind !== 'due') || logged ? next && (
     <Card style={{ padding: 18 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between' }}><Label>Next up · {fmtShort(next.date)}</Label><span style={{ fontSize: 12, color: 'var(--mu2)' }}>{daysBetween(today, next.date) === 1 ? 'Tomorrow' : `In ${daysBetween(today, next.date)} days`}</span></div>
-      <div style={{ fontSize: 20, fontWeight: 700, margin: '8px 0 2px' }}>{next.workout.name}</div>
-      <div style={{ fontSize: 13, color: 'var(--mu2)' }}>{next.workout.exercises} exercises{next.workout.prehab > 0 ? ` · ${next.workout.prehab} prehab` : ''} · about {minutesFor(next.workout)} min</div>
+      <div style={{ fontSize: 20, fontWeight: 700, margin: '8px 0 2px' }}>{next.name}</div>
+      {next.workout && <div style={{ fontSize: 13, color: 'var(--mu2)' }}>{next.workout.exercises} exercises{next.workout.prehab > 0 ? ` · ${next.workout.prehab} prehab` : ''} · about {minutesFor(next.workout)} min</div>}
       <Link to="/athlete/week" style={{ display: 'inline-block', marginTop: 10, fontSize: 13.5, fontWeight: 600, color: 'var(--ac)' }}>See the full week</Link>
     </Card>
   ) : null

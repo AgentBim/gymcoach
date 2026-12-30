@@ -7,7 +7,7 @@ export const MISSING = { code: 'PGRST202', message: 'Could not find the function
 export const OFFLINE = { code: '', message: 'TypeError: Failed to fetch' }
 
 export function createWorld({ today, programs = [], athletes = [], overrides = [], logs = [] }) {
-  const world = { today, installed: true, fail: null, calls: [] }
+  const world = { today, installed: true, fail: null, hiddenWorkouts: new Set(), calls: [] }
   const workout = id => ({ id, name: `Workout ${id}`, archived_at: null, workout_exercises: [{ id: `${id}-x` }], workout_prehab: [] })
   const db = world.db = {
     programs: programs.map(({ cells, ...p }) => ({ coach_id: 'coach', name: `Program ${p.id}`, ...p })),
@@ -18,6 +18,8 @@ export function createWorld({ today, programs = [], athletes = [], overrides = [
   }
   world.log = (athlete_id, completed_date) => db.workout_feedback.push({ id: `f${db.workout_feedback.length}`, athlete_id, completed_date, workout_id: 'w', submitted_at: `${completed_date}T18:00:00Z`, workouts: { id: 'w', name: 'Workout w' } })
   logs.forEach(([id, date]) => world.log(id, date))
+  const scheduled = new Set([...db.program_days, ...db.athlete_day_overrides].map(row => row.workout_id).filter(Boolean))
+  db.workouts = [...scheduled].map(id => ({ ...workout(id), coach_id: 'coach' }))
   world.runs = createRuns(db, () => world.today)
 
   const joined = (table, row) => {
@@ -49,7 +51,7 @@ export function createWorld({ today, programs = [], athletes = [], overrides = [
       const tests = []
       let one = false, range = null
       const query = reply(table, null, () => {
-        let rows = table === 'workouts' ? tests.length ? [...new Set(tests.flatMap(t => t.ids || []))].map(workout) : [] : db[table].filter(r => tests.every(t => t(r))).map(r => joined(table, r))
+        let rows = table === 'workouts' ? tests.length ? [...new Set(tests.flatMap(t => t.ids || []))].filter(id => !world.hiddenWorkouts.has(id)).map(workout) : [] : db[table].filter(r => tests.every(t => t(r))).map(r => joined(table, r))
         if (range) rows = rows.slice(range[0], range[1] + 1)
         return one ? rows[0] ?? null : rows
       })

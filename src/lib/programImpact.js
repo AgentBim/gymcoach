@@ -10,11 +10,11 @@ function list(names) {
 }
 
 const runWeek = (run, weeks, today) => run.covers_from > today ? { startsOn: run.covers_from }
-  : { week: resolveProgramCell(run.starts_on, weeks, today).week_number }
+  : { week: resolveProgramCell(run.round_from && run.round_from <= today ? run.round_from : run.starts_on, weeks, today).week_number }
 
 // A run's last day if the program were saved with this many weeks.
 const lastDay = (run, weeks) => run.ends_on && !run.decision && run.duration_weeks !== weeks
-  ? shiftDateStr(mondayOfStr(run.starts_on), 7 * weeks - 1) : run.effective_end
+  ? shiftDateStr(run.round_from || mondayOfStr(run.starts_on), 7 * weeks - 1) : run.effective_end
 
 /** Where an athlete is in the program today: { week } or { startsOn }. */
 export function athleteWeek(athlete, weeks, today) {

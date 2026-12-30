@@ -17,7 +17,7 @@ import FullProgramModal from '../components/FullProgramModal'
 import UnsavedChanges from '../components/UnsavedChanges'
 import { MUSCLE_COLORS } from '../lib/theme'
 import { todayFor } from '../lib/streaks'
-import { loadRosterEnds, loadRosterRuns, rosterCalendarIsOn } from '../lib/programCalendar'
+import { loadRosterRuns, rosterCalendarIsOn } from '../lib/programCalendar'
 import { nextMondayStr, fmtShort } from '../lib/dates'
 import { impactForWeek, athleteWeek } from '../lib/programImpact'
 import { DAYS, buildSavePayload, cellKey, copyWeeks, draftPreview, parseCellKey, pruneDraftWorkouts, weekHasDays } from '../lib/programGenerator'
@@ -137,7 +137,6 @@ function ProgramEditor({ id }) {
     if (athletesError || !Array.isArray(data)) throw new Error('Couldn’t load athletes.')
     if (!await asking) return data
     const roster = await loadRosterRuns(supabase, data, signal)
-    await loadRosterEnds(supabase, roster.filter(a => a.active_program_id === id), signal)
     return roster.map(a => ({ ...a, programRuns: a.calendar.runs.filter(r => r.program_id === id && r.status !== 'closed') }))
   }, [user?.id, id])
   const { data: athletes, hasData: hasAthletes, refreshing: athletesRefreshing, error: athletesError, reload: fetchAthletes } =

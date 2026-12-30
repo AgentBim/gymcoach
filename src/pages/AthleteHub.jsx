@@ -17,7 +17,6 @@ import { CannotRestore, useUndoToast } from '../hooks/useUndoToast'
 import UnsavedChanges from '../components/UnsavedChanges'
 import { shiftDateStr, todayFor, todayLocal } from '../lib/streaks'
 import { loadAthleteCalendar, loadCalendarWorkouts, readAthleteRuns, withCalendar } from '../lib/programCalendar'
-import { fetchProgramDaysByProgramIds } from '../lib/streakData'
 import { nextMondayStr, mondayOfStr, fmtShort, fmtMonthDay } from '../lib/dates'
 import { athleteStats, buildWeek, programInWeek, programProgress, weekRange, weeklyTrend } from '../lib/athleteWeek'
 import { feelOf } from '../lib/rosterStatus'
@@ -64,7 +63,6 @@ export default function AthleteHub() {
   const today = todayFor(athlete)
   const [programs, setPrograms] = useState([])
   const [cells, setCells] = useState(new Map())
-  const [nextCells, setNextCells] = useState(new Map()) // programId -> cells of a program lined up
   const [overrides, setOverrides] = useState(new Map())
   const [feedback, setFeedback] = useState([])
   const [assignments, setAssignments] = useState([])
@@ -94,9 +92,11 @@ export default function AthleteHub() {
     const { data: loaded, error: athleteError } = await loadCoachAthlete(supabase, id, user.id)
     let a = loaded
     if (!a) { setLoadError(NOT_FOUND.has(athleteError?.code) ? null : athleteError); setLoading(false); return }
+    let runs
+    try { runs = await reading } catch (error) { setLoadError(error); setLoading(false); return }
     const [progRes, daysRes, ovRes, fbRes, asRes, woRes, msgRes] = await Promise.all([
       supabase.from('programs').select('id, name, duration_weeks').eq('coach_id', user.id).order('name'),
-      a.active_program_id
+      !runs && a.active_program_id
         ? supabase.from('program_days').select('week_number, day_of_week, day_type, workout_id, notes, workouts(id, name)').eq('program_id', a.active_program_id)
         : Promise.resolve({ data: [] }),
       supabase.from('athlete_day_overrides').select('date, day_type, workout_id, notes, workouts(id, name)').eq('athlete_id', id),
@@ -126,14 +126,11 @@ export default function AthleteHub() {
     ;(fbRes.data || []).forEach(f => { if (f.workouts) nm[f.workouts.id] = f.workouts.name })
     ;(woRes.data || []).forEach(w => { nm[w.id] = w.name })
     try {
-      const runs = await reading
       if (runs) {
         const logged = (fbRes.data || []).map(f => f.completed_date).filter(Boolean)
         const calendar = await loadAthleteCalendar(supabase, runs, { logged })
-        const lined = calendar.runs.filter(r => r.status === 'queued' && r.program_id !== a.active_program_id).map(r => r.program_id)
-        const [workouts, more] = await Promise.all([loadCalendarWorkouts(supabase, calendar, nm, 'id, name'), fetchProgramDaysByProgramIds(lined)])
+        const workouts = await loadCalendarWorkouts(supabase, calendar, nm, 'id, name')
         workouts.forEach(w => { nm[w.id] = w.name })
-        setNextCells(more)
         // The business date can differ from this device's. Start on it, once.
         if (!dated.current) setDay(d => d === todayLocal() ? calendar.today : d)
         dated.current = true
@@ -154,7 +151,11 @@ export default function AthleteHub() {
 
   useEffect(() => { load() }, [load])
 
-  const program = useMemo(() => programs.find(p => p.id === athlete?.active_program_id) || null, [programs, athlete])
+  const current = athlete?.calendar?.current
+  const queued = athlete?.calendar?.queued
+  const program = athlete?.calendar
+    ? current && { id: current.program_id, name: current.program_name, duration_weeks: current.duration_weeks }
+    : programs.find(p => p.id === athlete?.active_program_id) || null
   const feedbackByDate = useMemo(() => {
     const m = new Map()
     ;[...feedback].reverse().forEach(f => { if (f.completed_date) m.set(f.completed_date, f) })
@@ -173,15 +174,16 @@ export default function AthleteHub() {
 
   const week = useMemo(() => athlete ? buildWeek({
     monday, program,
-    athlete: adjusting && athlete.calendar ? { ...athlete, calendar: athlete.calendar.withChanges(pending, new Map([...nextCells, [athlete.active_program_id, cells]])) } : athlete,
+    athlete: adjusting && athlete.calendar ? { ...athlete, calendar: athlete.calendar.withChanges(pending) } : athlete,
     cells, overrides: adjusting ? effOverrides : overrides, feedbackByDate, today, ignoreOverrideDates: adjusting ? ignore : new Set(),
-  }) : [], [athlete, program, cells, overrides, effOverrides, ignore, adjusting, monday, feedbackByDate, today, pending, nextCells])
+  }) : [], [athlete, program, cells, overrides, effOverrides, ignore, adjusting, monday, feedbackByDate, today, pending])
 
   const stats = athlete ? athleteStats({ feedback, athlete, program, cells, overrides, today }) : null
   const trend = useMemo(() => weeklyTrend({ feedback, today }), [feedback, today])
   const progress = athlete ? programProgress({ athlete, program, cells, completedDates, today }) : null
   const shown = athlete ? programInWeek(athlete, program, monday) : null
-  const runEnd = athlete?.calendar?.current?.effective_end
+  const runEnd = current?.effective_end
+  const programStart = current?.starts_on ?? athlete?.program_started_on
   // Every day is due only for someone who has never had a program.
   const hadProgram = !!athlete?.calendar && athlete.calendar.state !== 'never_assigned'
   const hasUpcomingOverrides = [...overrides.keys()].some(d => d >= today)
@@ -189,7 +191,7 @@ export default function AthleteHub() {
 
   const pick = week.find(d => d.date === day) || week[0]
   const nameOf = wid => (wid ? names[wid] || 'Workout' : '')
-  const titleOf = d => d.log ? nameOf(d.log.workout_id) || d.log.workouts?.name : d.kind === 'rest' ? (d.dayType === 'recovery' ? 'Recovery' : 'Rest') : (nameOf(d.workoutId) || (d.source === 'free' ? 'Any workout' : d.dayType === 'recovery' ? 'Recovery' : 'Rest'))
+  const titleOf = d => d.log ? nameOf(d.log.workout_id) || d.log.workouts?.name : d.kind === 'rest' ? (d.dayType === 'recovery' ? 'Recovery' : 'Rest') : (d.workoutName || nameOf(d.workoutId) || (d.source === 'free' ? 'Any workout' : d.dayType === 'recovery' ? 'Recovery' : 'Rest'))
 
   function gotoWeek(next) {
     setOffset(next)
@@ -479,7 +481,7 @@ export default function AthleteHub() {
         <>
           <div style={{ fontSize: 16, fontWeight: 700 }}>{program.name}</div>
           <div style={{ fontSize: 12.5, color: 'var(--mu2)', marginTop: 2 }}>
-            {athlete.program_started_on > today ? `Starts ${fmtShort(athlete.program_started_on)}` : `Started ${fmtShort(athlete.program_started_on)}`} · {runEnd ? `ends ${fmtShort(runEnd)}` : `repeats every ${program.duration_weeks} weeks`}
+            {programStart > today ? `Starts ${fmtShort(programStart)}` : `Started ${fmtShort(programStart)}`} · {runEnd ? `ends ${fmtShort(runEnd)}` : `repeats every ${program.duration_weeks} weeks`}
           </div>
           {progress && (
             <div style={{ marginTop: 12 }}>
@@ -491,6 +493,7 @@ export default function AthleteHub() {
       ) : <p style={{ fontSize: 13.5, color: 'var(--mu2)', lineHeight: 1.5 }}>{hadProgram ? `No program right now, so nothing is due. ${first}'s streak is kept.` : `No program, so every day counts toward ${first}'s streak.`}</p>}
       <div style={{ display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
         {program && <Button size="sm" onClick={() => navigate(`/plan/programs/${program.id}`)}>Open program</Button>}
+        {queued && <p style={{ fontSize: 13.5 }}>Next up: {queued.program_name} &middot; Starts {fmtShort(queued.starts_on)}</p>}
         <Button size="sm" onClick={() => { setPickProgram(athlete.active_program_id); openDialog('program') }}>Change</Button>
         {program && <Button size="sm" onClick={() => { setShiftDate(athlete.program_started_on || today); setError(''); setDialog('shift') }}>Shift start</Button>}
       </div>

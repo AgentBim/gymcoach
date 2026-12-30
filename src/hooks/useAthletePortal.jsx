@@ -13,11 +13,9 @@ export function AthletePortalProvider({ athlete, children }) {
   const athleteId = athlete?.id
   const load = useCallback(async signal => {
     await requireSession(supabase)
-    const reading = readAthleteRuns(supabase, athleteId, signal)
-    reading.catch(() => {}) // reported below, after the portal's own errors
-    const raw = await loadAthletePortal(supabase, athleteId, signal)
-    const runs = await reading
-    const calendar = runs && await loadAthleteCalendar(supabase, runs, { logged: raw.feedback.map(f => f.completed_date).filter(Boolean) }, signal)
+    const runs = await readAthleteRuns(supabase, athleteId, signal)
+    const raw = await loadAthletePortal(supabase, athleteId, signal, { authoritative: !!runs })
+    const calendar = runs && await loadAthleteCalendar(supabase, runs, { allLogged: true, logged: raw.feedback.map(f => f.completed_date).filter(Boolean) }, signal)
     const athleteRow = withCalendar(raw.athlete, calendar)
     if (signal.aborted) throw new Error('Loading was interrupted. Please try again.')
     const run = calendar?.current
@@ -101,7 +99,7 @@ export function AthletePortalProvider({ athlete, children }) {
     const planFor = date => {
       const d = dayFor(data.athlete, data.program, data.cells, data.overrides, date)
       const w = d.workoutId ? data.meta[d.workoutId] : null
-      return { ...d, workout: w || null, name: w?.name || '' }
+      return { ...d, workout: w || null, name: d.workoutName || w?.name || '' }
     }
     return { ...common, ...data, planFor, messages, requests, coachName, coachUnread, messagingError: messaging.error, messagingReady: messaging.hasData && !messaging.error, reloadMessages }
   }, [data, loading, refreshing, error, failed, problem, hasData, openWorkouts, athlete, reload, messaging.data, messaging.error, messaging.hasData, reloadMessages])

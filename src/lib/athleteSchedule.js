@@ -11,7 +11,8 @@ export async function loadAthleteSchedule(athleteId, date) {
   reading.catch(() => {}) // reported below, after the athlete's own errors
   const dated = async runs => {
     const calendar = await loadAthleteCalendar(supabase, runs, { only: date })
-    const workouts = await loadCalendarWorkouts(supabase, calendar, {}, 'id, name')
+    const row = calendar.days.get(date)
+    const workouts = row.workout_name ? [] : await loadCalendarWorkouts(supabase, calendar, {}, 'id, name')
     return { athlete: withCalendar({ id: athleteId }, calendar), names: Object.fromEntries(workouts.map(w => [w.id, w.name])) }
   }
   if (calendarIsOn()) return dated(await reading)
@@ -43,5 +44,5 @@ export async function loadAthleteSchedule(athleteId, date) {
 /** What the athlete is scheduled to do on a date: { kind, workoutId, name }. */
 export function planFor(schedule, date) {
   const d = dayFor(schedule.athlete, schedule.program, schedule.cells, schedule.overrides, date)
-  return { kind: d.kind, workoutId: d.workoutId, name: d.workoutId ? schedule.names[d.workoutId] || 'Workout' : '' }
+  return { kind: d.kind, workoutId: d.workoutId, name: d.workoutId ? d.workoutName || schedule.names[d.workoutId] || 'Workout' : '' }
 }

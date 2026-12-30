@@ -16,7 +16,8 @@ export function buildWeek({ monday, athlete, program, cells, overrides, feedback
   return Array.from({ length: 7 }, (_, i) => {
     const date = shiftDateStr(monday, i)
     const ov = overrides && !ignoreOverrideDates.has(date) ? overrides : undefined
-    const d = dayFor(athlete, program, cells, ov, date)
+    let d = dayFor(athlete, program, cells, ov, date)
+    if (athlete.calendar && d.kind === 'due' && beforeStart(athlete, program, date)) d = { ...d, kind: 'rest' }
     const log = feedbackByDate.get(date) || null
     let status
     if (log) status = 'done'
@@ -25,7 +26,7 @@ export function buildWeek({ monday, athlete, program, cells, overrides, feedback
     else status = 'rest'
     return {
       date, label: DAY_SHORT[i], long: DAY_LONG[i], num: Number(date.slice(8)),
-      kind: d.kind, source: d.source, dayType: d.dayType, workoutId: d.workoutId, notes: d.notes,
+      kind: d.kind, source: d.source, dayType: d.dayType, workoutId: d.workoutId, workoutName: d.workoutName, notes: d.notes,
       status, log, adjusted: d.source === 'override',
     }
   })
@@ -48,7 +49,7 @@ export function programInWeek(athlete, program, monday) {
     return week && { name: program.name, week, weeks: program.duration_weeks }
   }
   const run = athlete.calendar.runInWeek(monday)
-  return run && { name: run.program_name, week: resolveProgramCell(run.starts_on, run.duration_weeks, monday).week_number, weeks: run.duration_weeks }
+  return run && { name: run.program_name, week: resolveProgramCell(run.round_from && run.round_from <= monday ? run.round_from : run.starts_on, run.duration_weeks, monday).week_number, weeks: run.duration_weeks }
 }
 
 export function weekRange(monday) {
@@ -101,18 +102,19 @@ export function weeklyTrend({ feedback, today, n = 5 }) {
 
 /** Done / total scheduled sessions in the current pass through the program. */
 export function programProgress({ athlete, program, cells, completedDates, today }) {
-  if (!program || !athlete.program_started_on || athlete.program_started_on > today) return null
-  const startMonday = mondayOfStr(athlete.program_started_on)
+  const run = athlete.calendar?.current
+  const start = run ? (run.round_from && run.round_from <= today ? run.round_from : run.starts_on) : athlete.program_started_on
+  if (!program || !start || start > today || (athlete.calendar && !run)) return null
+  const startMonday = mondayOfStr(start)
   const diffWeeks = Math.round((new Date(mondayOfStr(today) + 'T00:00:00') - new Date(startMonday + 'T00:00:00')) / (7 * 86400000))
   const cycleStart = shiftDateStr(startMonday, Math.floor(diffWeeks / program.duration_weeks) * program.duration_weeks * 7)
-  const run = athlete.calendar?.current
   // Someone who joined mid-week, or a round cut short, is counted only on the
   // days they were on the program.
   const from = run && run.covers_from > cycleStart ? run.covers_from : cycleStart
   const total = run
     ? Array.from({ length: program.duration_weeks * 7 }, (_, i) => shiftDateStr(cycleStart, i))
-      .filter(d => d >= from && athlete.calendar.runOn(d) === run && dayFor(athlete, program, cells, undefined, d).kind === 'due').length
+      .filter(d => d >= from && athlete.calendar.days.get(d)?.run_id === run.id && dayFor(athlete, program, cells, undefined, d).kind === 'due').length
     : [...cells.values()].filter(c => c.workout_id && (c.day_type || 'training') === 'training').length
   const done = [...completedDates].filter(d => d >= from && d <= today).length
-  return { done, total, week: resolveProgramCell(athlete.program_started_on, program.duration_weeks, today).week_number }
+  return { done, total, week: resolveProgramCell(start, program.duration_weeks, today).week_number }
 }

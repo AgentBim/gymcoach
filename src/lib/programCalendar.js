@@ -3,7 +3,7 @@
 // `athlete.calendar`, and streaks.js#dayFor answers from it instead of
 // repeating the program. Until then nothing here changes what a screen shows.
 import { resultData } from './athleteDataLoad'
-import { classifyCell, resolveProgramCell, shiftDateStr } from './streaks'
+import { classifyCell, shiftDateStr } from './streaks'
 
 // How long "not installed" or "not switched on" is believed before asking again.
 const ASK_AGAIN_MS = 10 * 60000
@@ -11,8 +11,7 @@ const ASK_AGAIN_MS = 10 * 60000
 const NOT_INSTALLED = 'PGRST202'
 const KEY = 'chalkup:server-calendar'
 
-// Server limits. A list of rows is cut at 1,000 by default, so one athlete's
-// days are read in shorter windows than the 1,826 the function itself allows.
+// Inclusive server limits.
 const ATHLETE_DAYS = 900
 const ROSTER_IDS = 200
 const ROSTER_DAYS = 62
@@ -59,7 +58,11 @@ async function askRuns(client, name, args, signal) {
     switchedOn = true
     try { sessionStorage.setItem(KEY, '1') } catch { /* Kept in memory. */ }
   }
-  if (!switchedOn) { askAfter = Date.now() + ASK_AGAIN_MS; return null }
+  if (!data.calendar_authoritative) {
+    if (switchedOn) throw incomplete()
+    askAfter = Date.now() + ASK_AGAIN_MS
+    return null
+  }
   return data
 }
 
@@ -71,23 +74,19 @@ const incomplete = () => new Error('The schedule came back incomplete. Please tr
  * @param runs  run objects, oldest first
  * @param rows  schedule rows for one athlete
  */
-function createCalendar({ today, state, historyFrom, runs, rows = [] }) {
+function createCalendar({ today, state, history_from: historyFrom, tracking_from: trackingFrom, current, head, runs, rows = [] }) {
   const days = new Map(rows.map(r => [r.day, r]))
   const covers = (run, from, to = from) => run.covers_from <= to && (!run.effective_end || (run.effective_end >= from && run.effective_end >= run.covers_from))
   const runOn = date => runs.filter(run => covers(run, date)).pop() || null
   function dayOn(date) {
     const row = days.get(date)
     if (!row) return { kind: 'rest', source: 'gap', dayType: 'rest', workoutId: null, notes: null }
-    if (row.source === 'program' || row.source === 'override') return classifyCell(row, row.source)
-    // No run that day: every day counts for someone who never had a program,
-    // as it did before their first one. Nothing counts between or after runs.
-    return row.due ? { kind: 'due', source: 'free', dayType: 'training', workoutId: null, notes: null }
-      : { kind: 'rest', source: 'gap', dayType: 'rest', workoutId: null, notes: null }
+    const cell = classifyCell(row, row.source)
+    return { ...cell, kind: row.due ? 'due' : cell.kind === 'optional' ? 'optional' : 'rest', workoutName: row.workout_name }
   }
   return {
-    today, state, historyFrom, runs, days, dayOn, runOn,
-    /** The run in force today, else the one lined up, else null. */
-    current: runOn(today) || runs.find(run => run.status === 'queued') || null,
+    today, state, historyFrom, trackingFrom, runs, days, dayOn, runOn, current, head,
+    queued: head?.status === 'queued' ? head : null,
     /** Before their first program: never shown as missed. A personal day still counts. */
     beforeStart: date => !!historyFrom && date < historyFrom && dayOn(date).source !== 'override',
     /** The run to name a week after: today's if it is in that week, else the latest one in it. */
@@ -96,25 +95,28 @@ function createCalendar({ today, state, historyFrom, runs, rows = [] }) {
       return (monday <= today && today <= sunday && runOn(today)) || runs.filter(run => covers(run, monday, sunday)).pop() || null
     },
     /** The same calendar with a coach's unsaved day changes on top. */
-    withChanges(changes, cellsByProgram) {
+    withChanges(changes) {
       const changed = date => {
         const change = changes[date]
         if (!change) return dayOn(date)
         if (change !== 'revert') return classifyCell(change, 'override')
-        const run = runOn(date)
-        const at = run && resolveProgramCell(run.starts_on, run.duration_weeks, date)
-        const cell = run && cellsByProgram.get(run.program_id)?.get(`${at.week_number}:${at.day_of_week}`)
-        return classifyCell(cell || { day_type: 'rest' }, run ? 'program' : 'gap')
+        const row = days.get(date)
+        if (row?.source !== 'override') return dayOn(date)
+        if (row.run_id) return classifyCell(row.program_day || { day_type: 'rest' }, 'program')
+        if (state === 'never_assigned' || state === 'pre_ledger') {
+          return { kind: 'due', source: 'free', dayType: 'training', workoutId: null, notes: null }
+        }
+        return classifyCell({ day_type: 'rest' }, 'gap')
       }
       return { ...this, dayOn: changed }
     },
   }
 }
 
-/** The athlete as the server's calendar has them. Their program is the current run's, or none. */
+/** Attach the calendar while keeping legacy fields for existing write comparisons. */
 export function withCalendar(athlete, calendar) {
   if (!calendar) return athlete
-  return { ...athlete, calendar, active_program_id: calendar.current?.program_id || null, program_started_on: calendar.current?.starts_on || null }
+  return { ...athlete, calendar }
 }
 
 // ── one athlete ──
@@ -127,11 +129,12 @@ export const readAthleteRuns = (client, athleteId, signal) => readRuns(client, '
  * @param logged dates with a completion, so a streak is followed back to its start
  * @param only   one date, for a screen that needs nothing else
  */
-export async function loadAthleteCalendar(client, runs, { logged = [], only }, signal) {
+export async function loadAthleteCalendar(client, runs, { logged = [], only, allLogged = false }, signal) {
+  if (!Object.hasOwn(runs, 'current')) throw incomplete()
   const today = runs.business_date
   const oldest = shiftDateStr(today, -HISTORY_DAYS)
-  const wanted = [...logged, runs.history_from, shiftDateStr(today, -ROUND_DAYS)].filter(Boolean).sort()[0]
-  let from = only || (wanted > oldest ? wanted : oldest)
+  const wanted = [...logged, !allLogged && runs.history_from, shiftDateStr(today, -ROUND_DAYS)].filter(Boolean).sort()[0]
+  let from = only || (allLogged || wanted > oldest ? wanted : oldest)
   const to = only || shiftDateStr(today, ROUND_DAYS)
   const windows = []
   for (; from <= to; from = shiftDateStr(from, ATHLETE_DAYS)) {
@@ -140,15 +143,17 @@ export async function loadAthleteCalendar(client, runs, { logged = [], only }, s
   }
   const rows = (await Promise.all(windows.map(async ([p_from, p_to]) => {
     const data = resultData(await call(client, 'get_athlete_program_schedule', { p_athlete_id: runs.athlete_id, p_from, p_to }, signal), 'the schedule')
-    if (data?.length !== span(p_from, p_to)) throw incomplete()
+    if (data?.length !== span(p_from, p_to) || data.some((row, i) => row.day !== shiftDateStr(p_from, i))) throw incomplete()
     return data
   }))).flat()
-  return createCalendar({ today, state: runs.state, historyFrom: runs.history_from, runs: runs.runs, rows })
+  return createCalendar({ ...runs, today, rows })
 }
 
 /** Workouts the calendar names that the screen has not loaded: another run's, or a removed one's. */
 export async function loadCalendarWorkouts(client, calendar, known, select, signal, since = '') {
-  const ids = [...new Set([...calendar.days.values()].filter(r => r.day >= since && r.workout_id && !known[r.workout_id]).map(r => r.workout_id))]
+  const needsWorkout = row => row.day >= since && row.workout_id && !known[row.workout_id]
+    && (select !== 'id, name' || !row.workout_name)
+  const ids = [...new Set([...calendar.days.values()].filter(needsWorkout).map(row => row.workout_id))]
   const found = await Promise.all(batches(ids, 100).map(async batch => {
     const query = client.from('workouts').select(select).in('id', batch)
     return resultData(await (signal ? query.abortSignal(signal) : query), 'the scheduled workouts') || []
@@ -165,22 +170,18 @@ export const rosterCalendarIsOn = async (client, signal) => switchedOn || !!(awa
 export async function loadRosterRuns(client, athletes, signal) {
   const read = await Promise.all(batches(athletes, ROSTER_IDS).map(async batch => {
     const data = await readRuns(client, 'get_roster_program_runs', { p_athlete_ids: batch.map(a => a.id) }, signal)
-    if (data.athletes?.length !== batch.length) throw incomplete()
+    if (data.athletes?.length !== batch.length || data.athletes.some(s => !Object.hasOwn(s, "current"))) throw incomplete()
     return data
   }))
   const today = read[0]?.business_date
+  if (read.some(r => r.business_date !== today)) throw incomplete()
   const byId = new Map(read.flatMap(r => r.athletes).map(s => [s.athlete_id, s]))
   return athletes.map(athlete => {
     const summary = byId.get(athlete.id)
     if (!summary) throw incomplete()
-    const { head, state } = summary
-    const runs = head ? [head] : []
-    // With a program lined up, head is that one. The one in force is known only
-    // from the athlete's own fields, which the server keeps on the current run.
-    if (state === 'active' && head.covers_from > today && athlete.active_program_id) {
-      runs.unshift({ program_id: athlete.active_program_id, starts_on: athlete.program_started_on, covers_from: athlete.program_started_on, effective_end: shiftDateStr(head.covers_from, -1), status: 'active', endUnknown: true })
-    }
-    return withCalendar(athlete, createCalendar({ today, state, historyFrom: summary.history_from, runs }))
+    const { current, head } = summary
+    const runs = [current, head?.id !== current?.id ? head : null].filter(Boolean)
+    return withCalendar(athlete, createCalendar({ ...summary, today, runs }))
   })
 }
 
@@ -190,26 +191,15 @@ async function addDays(client, athletes, from, to, signal) {
   await Promise.all(batches(athletes, size).map(async batch => {
     const byId = new Map(batch.map(a => [a.id, a.calendar.days]))
     const data = resultData(await call(client, 'get_roster_program_schedule', { p_athlete_ids: [...byId.keys()], p_from: from, p_to: to }, signal), 'the schedule')
-    if (data?.rows?.length !== days * batch.length) throw incomplete()
-    data.rows.forEach(row => byId.get(row.athlete_id).set(row.day, row))
+    if (!data?.calendar_authoritative || data.business_date !== batch[0].calendar.today || data.rows?.length !== days * batch.length) throw incomplete()
+    const seen = new Set()
+    for (const row of data.rows) {
+      const key = row.athlete_id + ':' + row.day
+      if (!byId.has(row.athlete_id) || row.day < from || row.day > to || seen.has(key)) throw incomplete()
+      seen.add(key)
+      byId.get(row.athlete_id).set(row.day, row)
+    }
   }))
-}
-
-/**
- * When a lined-up program hides the current run, the current one is only known
- * to end before it, perhaps weeks before. The days themselves say when.
- */
-export async function loadRosterEnds(client, athletes, signal) {
-  const unsure = athletes.filter(a => a.calendar.current?.endUnknown)
-  if (!unsure.length) return
-  const { today } = unsure[0].calendar
-  await loadRosterDays(client, unsure, today, 2, signal) // longer than the longest program
-  unsure.forEach(({ calendar: { days, current } }) => {
-    const runId = days.get(today).run_id
-    let last = today
-    while (last < current.effective_end && days.get(shiftDateStr(last, 1))?.run_id === runId) last = shiftDateStr(last, 1)
-    current.effective_end = last
-  })
 }
 
 /** Adds the days of `windows` × 62 days from `from` to athletes from loadRosterRuns. */

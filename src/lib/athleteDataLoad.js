@@ -66,11 +66,11 @@ export async function loadWorkoutPreview(client, workoutId, hydrate, signal) {
   return { workout, exercises: media.exercises, prehabExercises: media.prehab }
 }
 
-export async function loadAthletePortal(client, athleteId, signal) {
+export async function loadAthletePortal(client, athleteId, signal, { authoritative = false } = {}) {
   const athlete = resultData(await client.from('athletes').select(ATHLETE_PORTAL_PROFILE)
     .eq('id', athleteId).maybeSingle().abortSignal(signal), 'your athlete profile')
   if (!athlete) throw Object.assign(new Error('Your athlete profile is unavailable. Sign in again or ask your coach to check your access.'), { denied: true })
-  const programId = athlete.active_program_id
+  const programId = authoritative ? null : athlete.active_program_id
   const [programResult, daysResult, overridesResult, feedbackResult, assignmentsResult] = await Promise.all([
     programId ? client.from('programs').select('id, name, duration_weeks').eq('id', programId).maybeSingle().abortSignal(signal) : { data: null },
     programId ? client.from('program_days').select(`week_number, day_of_week, day_type, workout_id, notes, workouts(${WORKOUT_META})`).eq('program_id', programId).abortSignal(signal) : { data: [] },

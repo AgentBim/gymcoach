@@ -22,6 +22,13 @@ function lastTrainedLabel(dateStr, today) {
 }
 
 function programWeekLabel(athlete, program, today) {
+  if (athlete.calendar) {
+    const { current, queued } = athlete.calendar
+    if (!current) return queued ? 'STARTS ' + weekdayShort(queued.starts_on).toUpperCase() : ''
+    const anchor = current.round_from && current.round_from <= today ? current.round_from : current.starts_on
+    const { week_number } = resolveProgramCell(anchor, current.duration_weeks, today)
+    return 'WEEK ' + week_number + ' OF ' + current.duration_weeks
+  }
   if (!athlete.active_program_id || !program) return ''
   if (!athlete.program_started_on) return ''
   if (athlete.program_started_on > today) return `STARTS ${weekdayShort(athlete.program_started_on).toUpperCase()}`
@@ -101,7 +108,10 @@ export function buildRosterStatus({ athletes, programsById, daysByProgram, feedb
   })
 
   return athletes.map(athlete => {
-    const program = athlete.active_program_id ? programsById.get(athlete.active_program_id) || null : null
+    const run = athlete.calendar?.current || athlete.calendar?.queued
+    const program = athlete.calendar
+      ? run && { id: run.program_id, name: run.program_name, duration_weeks: run.duration_weeks }
+      : programsById.get(athlete.active_program_id) || null
     const daysByCell = program ? daysByProgram.get(program.id) || new Map() : new Map()
     const completed = completedBy.get(athlete.id) || new Set()
     const overrides = overridesMap.get(athlete.id)
@@ -147,7 +157,7 @@ export function buildRosterStatus({ athletes, programsById, daysByProgram, feedb
       program,
       programName: program?.name || '',
       weekLabel: programWeekLabel(athlete, program, today),
-      noProgram: !athlete.active_program_id,
+      noProgram: athlete.calendar ? !run : !athlete.active_program_id,
       invitePending: !athlete.user_id && !!athlete.invite_token,
       streak: s.streak,
       todayDue: s.todayDue,

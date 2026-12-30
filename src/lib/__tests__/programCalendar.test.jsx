@@ -10,7 +10,7 @@ vi.mock('../supabase', () => ({ supabase: new Proxy({}, { get: (_, key) => api.w
 import { AthletePortalProvider, useAthletePortal } from '../../hooks/useAthletePortal'
 import { athleteStats, buildWeek, programInWeek, programProgress } from '../athleteWeek'
 import { loadAthleteSchedule, planFor } from '../athleteSchedule'
-import { calendarIsOn, loadRosterEnds, loadRosterRuns, resetCalendarForTests } from '../programCalendar'
+import { calendarIsOn, loadRosterRuns, resetCalendarForTests } from '../programCalendar'
 import { impactForWeek } from '../programImpact'
 import { computeSingleAthleteStreak } from '../streakData'
 import { dayFor } from '../streaks'
@@ -242,6 +242,42 @@ describe('what screens show around the end', () => {
   })
 })
 
+it('preserves all 56 days when the initial March 13 start moves to March 18', async () => {
+  const w = start({ on: '2027-03-12', athletes: [{ id: 'ana' }] })
+  dates('2027-01-11', '2027-03-07').forEach(d => w.log('ana', d))
+  for (const start of ['2027-03-13', '2027-03-18']) {
+    w.runs.legacyAssign('ana', 'A', start)
+    const { portal, row, streak } = await both()
+    expect(streak).toBe(56)
+    expect(row).toMatchObject({ todayDue: false, needsAttention: false })
+    expect(portal.athlete.calendar).toMatchObject({
+      current: null, queued: { program_name: 'Program A', starts_on: start },
+    })
+    for (const day of dates('2027-03-08', shift(start, -1))) {
+      expect(portal.planFor(day).kind).toBe('rest')
+    }
+    expect(kinds(portal, '2027-03-08')).not.toContain('missed')
+  }
+})
+
+it('names historical and queued occurrences even when workout metadata is hidden', async () => {
+  const w = start({ today: '2027-01-14' })
+  w.runs.choose('ana', 'next', { programId: 'B', start: '2027-01-25' })
+  w.hiddenWorkouts = new Set(['w2', 'b1'])
+  // Deny the metadata rows while keeping the scoped schedule labels visible.
+  const rpc = w.runs.rpc.get_athlete_program_schedule
+  w.runs.rpc.get_athlete_program_schedule = args => rpc(args).map(row => ({
+    ...row, workout_name: row.workout_name && 'Label from schedule',
+  }))
+  const { portal, row } = await both()
+  expect(row.programName).toBe('Program A')
+  expect(row.athlete.calendar.head).toMatchObject({ program_name: 'Program B', starts_on: '2027-01-25' })
+  for (const date of ['2027-01-13', '2027-01-26']) {
+    expect(portal.planFor(date)).toMatchObject({ name: 'Label from schedule', workout: null })
+    expect(planFor(await loadAthleteSchedule('ana', date), date).name).toBe('Label from schedule')
+  }
+})
+
 describe('other coach screens', () => {
   it('leaves an ended program out of who a workout reaches, and keeps lined-up ones', async () => {
     const w = start({ athletes: [onA(), onA({ id: 'leo' }), { id: 'maya' }] })
@@ -259,7 +295,7 @@ describe('other coach screens', () => {
     const w = start({ athletes: [onA(), onA({ id: 'leo' })] }); move(w, '2027-01-14')
     w.runs.choose('leo', 'next', { programId: 'A', start: '2027-01-25' })
     const { client } = w
-    const on = async (...ids) => { const list = await loadRosterRuns(client, w.db.athletes.filter(a => ids.includes(a.id))); await loadRosterEnds(client, list); return list.map(a => ({ ...a, programRuns: a.calendar.runs.filter(r => r.program_id === 'A' && r.status !== 'closed') })) }
+    const on = async (...ids) => { const list = await loadRosterRuns(client, w.db.athletes.filter(a => ids.includes(a.id))); return list.map(a => ({ ...a, programRuns: a.calendar.runs.filter(r => r.program_id === 'A' && r.status !== 'closed') })) }
     const impact = (athletes, week, weeks = 2) => impactForWeek({ athletes, week, weeks, today: w.today })
     expect(impact(await on('ana', 'leo'), 2)).toMatchObject({ live: true, affected: ['ana', 'leo'] })
     expect(impact(await on('ana'), 1).head).toBe('Nobody reaches it')
@@ -275,8 +311,7 @@ describe('other coach screens', () => {
   it('previews unsaved day changes, and going back to the program', async () => {
     const w = start(); w.db.athlete_day_overrides.push({ id: 'o', athlete_id: 'ana', date: '2027-01-15', day_type: 'rest', workout_id: null, notes: null })
     const { portal } = await open()
-    const by = new Map([['A', portal.cells]])
-    const look = (changes, date) => dayFor({ calendar: portal.athlete.calendar.withChanges(changes, by) }, null, null, null, date)
+    const look = (changes, date) => dayFor({ calendar: portal.athlete.calendar.withChanges(changes) }, null, null, null, date)
     expect(look({}, '2027-01-15')).toMatchObject({ kind: 'rest', source: 'override' })
     expect(look({ '2027-01-15': 'revert' }, '2027-01-15')).toMatchObject({ kind: 'due', source: 'program', workoutId: 'w2' })
     expect(look({ '2027-01-20': 'revert' }, '2027-01-20')).toMatchObject({ kind: 'rest', source: 'gap' })
@@ -294,6 +329,9 @@ describe('a large roster', () => {
     const sizes = name => w.calls.filter(([n]) => n === name).map(([, a]) => a.p_athlete_ids.length)
     expect(sizes('get_roster_program_runs').sort((a, b) => b - a)).toEqual([200, 200, 50, 0])
     expect(sizes('get_roster_program_schedule')).toEqual([80, 80, 80, 80, 80, 50])
+    const args = w.calls.find(([name]) => name === 'get_roster_program_schedule')[1]
+    expect(() => w.runs.rpc.get_roster_program_schedule({ ...args, p_athlete_ids: w.db.athletes.slice(0, 81).map(a => a.id) }))
+      .toThrow('PROGRAM_RUN_RANGE')
   })
   it('fails as a whole when one batch fails, and keeps the last good list', async () => {
     const w = start({ athletes: many(450) })
@@ -310,6 +348,15 @@ describe('a large roster', () => {
     dates('2024-01-01', '2027-01-07').filter(d => [1, 3, 5].includes(new Date(`${d}T12:00:00`).getDay())).forEach(d => { w.log('ana', d); if (d !== '2026-12-30') w.log('leo', d) })
     const { streak } = await both()
     expect(streak).toBeGreaterThan(460)
+    const windows = w.calls.filter(([name]) => name === 'get_athlete_program_schedule')
+      .map(([, args]) => args)
+    expect(windows).toHaveLength(4) // two windows each for the portal and hub streak
+    for (const [first, second] of [windows.slice(0, 2), windows.slice(2)]) {
+      expect(first.p_to).toBe(shift(first.p_from, 899))
+      expect(second.p_from).toBe(shift(first.p_to, 1))
+    }
+    expect(() => w.runs.rpc.get_athlete_program_schedule({ ...windows[0], p_to: shift(windows[0].p_from, 900) }))
+      .toThrow('PROGRAM_RUN_RANGE')
     const older = w.calls.filter(([n, a]) => n === 'get_roster_program_schedule' && a.p_to < '2026-11-14')
     expect(older.length).toBeGreaterThan(0)
     expect(older.every(([, a]) => a.p_athlete_ids.join() === 'ana')).toBe(true)

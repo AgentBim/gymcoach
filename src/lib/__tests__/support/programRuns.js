@@ -1,5 +1,5 @@
 // The program-run functions of docs/handoffs/program-runs.md, transcribed from
-// 20261229040000_program_runs.sql (pull request 58 at c3f72a9) into memory. No
+// 20261229040000_program_runs.sql (pull request 58 at 804c0112) into memory. No
 // database. Choices are applied straight to the ledger, as a commit would.
 const DAY = 86400000
 const at = d => Date.parse(d)
@@ -23,15 +23,17 @@ export function createRuns(db, clock) {
 
   function rawCell(r, day) {
     const o = db.athlete_day_overrides.find(x => x.athlete_id === r.athlete_id && x.date === day)
-    const week = 1 + Math.floor((at(day) - at(monday(r.starts_on))) / DAY / 7) % r.duration_weeks
-    const c = o || db.program_days.find(x => x.program_id === r.program_id && x.week_number === week && x.day_of_week === isodow(day) - 1)
-    return { day_type: c?.day_type || 'rest', workout_id: c?.workout_id || null, notes: c?.notes || null, source: o ? 'override' : 'program' }
+    const anchor = r.round_from && day >= r.round_from ? r.round_from : monday(r.starts_on)
+    const week = 1 + Math.floor((at(day) - at(anchor)) / DAY / 7) % r.duration_weeks
+    const template = db.program_days.find(x => x.program_id === r.program_id && x.week_number === week && x.day_of_week === isodow(day) - 1)
+    const payload = c => ({ day_type: c?.day_type || 'rest', workout_id: c?.workout_id || null, notes: c?.notes || null })
+    return { ...payload(o || template), source: o ? 'override' : 'program', program_day: o && template ? payload(template) : null }
   }
   const withDue = c => ({ ...c, due: c.day_type === 'training' && !!c.workout_id })
   function freeze(r, through) {
     const first = greatest(r.covers_from, r.frozen_through && shift(r.frozen_through, 1)), last = least(through, lastDay(r))
     if (r.closed_at || last < first) return
-    for (let d = first; d <= last; d = shift(d, 1)) r.days.set(d, withDue(rawCell(r, d)))
+    for (let d = first; d <= last; d = shift(d, 1)) r.days.set(d, { ...withDue(rawCell(r, d)), program_day: null })
     r.frozen_through = last
   }
   function close(r, last, reason) {
@@ -51,8 +53,8 @@ export function createRuns(db, clock) {
     const tracking = least(...of(id).map(x => least(x.recorded_on, x.covers_from)))
     if (!tracking) return { ...blank, day_type: 'training', source: athlete(id).active_program_id ? 'pre_ledger' : 'free', due: true }
     if (day >= tracking) return { ...blank, day_type: 'rest', source: 'gap', due: false }
-    const first = of(id).filter(x => x.stops_on !== shift(x.covers_from, -1)).sort((a, b) => a.covers_from < b.covers_from ? -1 : 1)[0]
-    const due = day < (first ? monday(first.starts_on) : tracking)
+    const first = of(id).sort((a, b) => least(a.recorded_on, a.covers_from).localeCompare(least(b.recorded_on, b.covers_from)) || a.covers_from.localeCompare(b.covers_from))[0]
+    const due = day < first.first_week_on
     return { ...blank, day_type: due ? 'training' : 'rest', source: 'pre_ledger', due }
   }
   function add(id, p, start, from, mode) {
@@ -60,7 +62,7 @@ export function createRuns(db, clock) {
     if (end && (end < today() || end < from)) throw new RunError('22023', 'PROGRAM_RUN_RETROACTIVE')
     if (from > today() && of(id).some(r => r.covers_from > today() && !r.closed_at)) throw new RunError('23514', 'PROGRAM_RUN_QUEUE_FULL')
     const r = { id: `run-${++s.serial}`, athlete_id: id, coach_id: 'coach', program_id: p.id, program_name: p.name, duration_weeks: p.duration_weeks, starts_on: start, covers_from: from,
-      recorded_on: today(), ends_on: end, stops_on: null, frozen_through: null, ask: mode !== 'forever', decision: null, version: 1, activated_at: null, closed_at: null, close_reason: null, days: new Map() }
+      recorded_on: today(), first_week_on: least(...of(id).map(r => r.first_week_on)) || monday(start), round_from: null, ends_on: end, stops_on: null, frozen_through: null, ask: mode !== 'forever', decision: null, version: 1, activated_at: null, closed_at: null, close_reason: null, days: new Map() }
     s.runs.push(r)
     return r
   }
@@ -70,7 +72,7 @@ export function createRuns(db, clock) {
   }
   const describe = r => {
     if (!r) return null
-    const { days, frozen_through, recorded_on, ...rest } = r
+    const { days, frozen_through, recorded_on, first_week_on, ...rest } = r
     return { ...rest, effective_end: lastDay(r), prompt_on: r.ask && r.ends_on ? shift(r.ends_on, -6) : null,
       status: r.closed_at || lastDay(r) && lastDay(r) < today() ? 'closed' : r.covers_from > today() ? 'queued' : 'active' }
   }
@@ -81,12 +83,19 @@ export function createRuns(db, clock) {
     return { athlete_id: id, history_from: least(...of(id).filter(r => r.stops_on !== shift(r.covers_from, -1)).map(r => r.covers_from)),
       tracking_from: least(...of(id).map(r => least(r.recorded_on, r.covers_from))),
       state: !h ? a.active_program_id ? 'pre_ledger' : 'never_assigned' : runOn(id, today()) ? 'active' : !h.closed_at && h.covers_from > today() ? 'queued' : 'finished',
-      legacy_streak: { count: a.current_streak ?? 0, through: a.streak_last_computed_date ?? null }, head: describe(h) }
+      legacy_streak: { count: a.current_streak ?? 0, through: a.streak_last_computed_date ?? null }, current: describe(runOn(id, today())), head: describe(h) }
   }
   const range = (from, to) => Math.round((at(to) - at(from)) / DAY)
   const rows = (id, from, to) => Array.from({ length: range(from, to) + 1 }, (_, i) => {
     const day = shift(from, i)
-    return { day, run_id: runOn(id, day)?.id ?? null, ...cell(id, day) }
+    const run = runOn(id, day)
+    const effective = cell(id, day)
+    const workout = db.workouts.find(w => w.id === effective.workout_id && w.coach_id === athlete(id).coach_id)
+    return {
+      day, run_id: run?.id ?? null, ...effective,
+      workout_name: day < today() || run?.covers_from > today() ? workout?.name ?? null : null,
+      program_day: effective.program_day ?? null,
+    }
   })
   const one = id => { if (!athlete(id)) throw new RunError('42501', 'PROGRAM_RUN_SCOPE') }
   const many = ids => {
@@ -98,7 +107,7 @@ export function createRuns(db, clock) {
   db.athletes.filter(a => a.active_program_id && a.program_started_on).forEach(a => {
     const p = program(a.active_program_id)
     s.runs.push({ id: `run-${++s.serial}`, athlete_id: a.id, coach_id: 'coach', program_id: p.id, program_name: p.name, duration_weeks: p.duration_weeks, starts_on: a.program_started_on, covers_from: a.program_started_on,
-      recorded_on: a.program_started_on, ends_on: normalEnd(a.program_started_on, p.duration_weeks), stops_on: null, frozen_through: null, ask: true, decision: null, version: 1, activated_at: null, closed_at: null, close_reason: null, days: new Map() })
+      recorded_on: a.program_started_on, first_week_on: monday(a.program_started_on), round_from: null, ends_on: normalEnd(a.program_started_on, p.duration_weeks), stops_on: null, frozen_through: null, ask: true, decision: null, version: 1, activated_at: null, closed_at: null, close_reason: null, days: new Map() })
   })
 
   return {
@@ -151,7 +160,7 @@ export function createRuns(db, clock) {
       get_athlete_program_runs: ({ p_athlete_id: id }) => { one(id); return { ...flags(), ...summary(id), runs: of(id).sort((a, b) => a.covers_from < b.covers_from ? -1 : 1).map(describe) } },
       get_athlete_program_schedule({ p_athlete_id: id, p_from, p_to }) {
         one(id)
-        if (!(range(p_from, p_to) >= 0 && range(p_from, p_to) <= 1825)) throw new RunError('22023', 'PROGRAM_RUN_RANGE')
+        if (!(range(p_from, p_to) >= 0 && range(p_from, p_to) <= 899)) throw new RunError('22023', 'PROGRAM_RUN_RANGE')
         return rows(id, p_from, p_to).slice(0, 1000) // PostgREST's default cut-off, which says nothing about it
       },
       get_roster_program_runs: ({ p_athlete_ids: ids }) => { many(ids); return { ...flags(), athletes: ids.map(summary) } },
