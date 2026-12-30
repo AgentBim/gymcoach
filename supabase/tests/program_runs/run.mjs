@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 // PGSERVICE, PGHOSTADDR, credentials and cloud project selectors are avoided.
 const [port, ...draftFiles] = process.argv.slice(2)
 const availabilityUndo = draftFiles.find(file => file.startsWith('--availability-undo='))?.slice('--availability-undo='.length)
-const optionalDraftMigrations = draftFiles.filter(file => !file.startsWith('--availability-undo='))
+const shareUndo = draftFiles.find(file => file.startsWith('--share-undo='))?.slice('--share-undo='.length)
+const optionalDraftMigrations = draftFiles.filter(file => !file.startsWith('--availability-undo=') && !file.startsWith('--share-undo='))
 if (!/^[1-9]\d{3,4}$/.test(port ?? '') || Number(port) > 65535
   || process.env.CHALKUP_3070_DISPOSABLE !== 'yes') {
   throw new Error('Use the isolated RTX 3070 cluster and pass its loopback port. See README.md.')
@@ -84,6 +85,8 @@ async function baseline() {
     alter table public.workout_feedback add column completion_snapshot jsonb, add column submission_id uuid;
     create unique index workout_feedback_athlete_submission_idx on public.workout_feedback(athlete_id, submission_id)
       where submission_id is not null;
+    create unique index workout_feedback_assignment_once_key on public.workout_feedback(assignment_id)
+      where assignment_id is not null;
   `, recursion, before(overrides, 'create or replace function public.submit_athlete_workout_feedback'),
   before(messaging, 'create or replace function public.send_coach_message'),
   before(moves, 'create function public.schedule_cell_for_date'), cleanupBody('save_program'), cleanupBody('delete_program'),
@@ -217,14 +220,65 @@ function parentWriterDefinitions() {
     from unnest(array['public.delete_program(uuid)', 'public.save_program_with_options(uuid,text,text,integer,jsonb,jsonb,date,text,text)']) sig`])
 }
 
+async function exerciseLoad() {
+  await run(['-q', '-f', pathOf('supabase/tests/program_runs/load.sql')])
+  await run(['-qAt', '-c', `select run_test.availability_fixture(3600, false, 'archive')`])
+  const actor = id => `set statement_timeout = '20s'; set role authenticated; select set_config('request.jwt.claim.sub',run_test.id(${id})::text,false);`
+  const access = `select run_test.ok(public.program_run_feedback_allowed(run_test.id(3600),run_test.id(3603),public.program_run_business_date()),'current occurrence')`
+  const save = `${actor(1)} select public.save_program(run_test.id(3300),'Large roster edited',null,3,'[]','[]')`
+  const first = start(['-qAt'], 'program-load-reader')
+  const writer = start(['-qAt'], 'program-load-writer')
+  try {
+    first.child.stdin.write(`begin; ${actor(3601)} ${access};\n\\echo SHARED_HELD\n`)
+    await waitFor(() => first.output().includes('SHARED_HELD'), 'first reader never took shared lock')
+    await run(['-qAt', '-c', `${actor(3601)} ${access}`])
+    writer.child.stdin.end(`${save};\n`)
+    await waitFor(async () => (await run(['-qAt', '-c', `select exists(select 1 from pg_stat_activity
+      where application_name = 'program-load-writer' and wait_event = 'advisory')`])) === 't', 'writer never waited for reader')
+    // The first transaction still performs real schedule work after the
+    // writer is waiting. This catches a lock upgrade or inversion.
+    first.child.stdin.end(`${access};\ncommit;\n`)
+    for (const session of [first, writer]) {
+      const result = await session.result
+      if (result.code !== 0) throw new Error(result.stderr)
+    }
+    await run(['-qAt', '-c', `select run_test.ok((select count(*) from chalkup_runs.days d join chalkup_runs.runs r on r.id=d.run_id
+      where r.program_id=run_test.id(3300)) = 36500,'full history preserved during large resize')`])
+    const started = performance.now()
+    const largeResave = run(['-qAt', '-c', save.replace('Large roster edited', 'Large roster saved again')])
+    const submissions = await Promise.all(Array.from({ length: 50 }, () => run(['-qAt', '-c',
+      `${actor(3601)} select public.submit_athlete_workout_feedback(run_test.id(3603))`])))
+    await largeResave
+    if (new Set(submissions.map(result => result.split('\n').at(-1))).size !== 50) throw new Error('Concurrent sends did not create distinct receipts')
+    console.log(`PASS overlapping readers, large save and 50 sends (${Math.round(performance.now() - started)} ms)`)
+  } finally {
+    first.child.kill()
+    writer.child.kill()
+  }
+}
+
 if (await run(['-qAt', '-c', "select current_database() = 'chalkup_program_runs_test' and inet_server_addr() = '127.0.0.1'::inet and to_regclass('public.athletes') is null and to_regrole('authenticated') is null"]) !== 't') {
   throw new Error('The cluster must be empty and disposable')
 }
 await run(['-q', '-f', '-'], await baseline())
 const baselineParentWriters = availabilityUndo && await parentWriterDefinitions()
+if (optionalDraftMigrations.some(file => file.endsWith('20261229030000_restrict_public_table_truncate.sql'))) {
+  await run(['-q', '-f', '-'], `
+    create role supabase_admin;
+    revoke truncate on public.athletes from authenticated;
+    grant truncate on public.athlete_day_overrides, public.messages, public.schedule_requests, public.thread_state
+      to anon, authenticated;
+    grant execute on function public.submit_athlete_workout_feedback(uuid,text,integer,text,integer,date) to public;
+    alter default privileges for role postgres in schema public
+      grant truncate, references, trigger, maintain on tables to anon, authenticated;
+    alter default privileges for role supabase_admin in schema public
+      grant all privileges on tables to anon, authenticated;
+  `)
+}
 for (const file of optionalDraftMigrations) await run(['-q', '-f', file])
 await run(['-q', '-f', pathOf('supabase/tests/program_runs/seed.sql')])
 await run(['-q', '-f', pathOf(`supabase/migrations/${migration}`)])
+console.log(await run(['-q', '-f', pathOf('supabase/tests/program_runs/pre_release.sql')]))
 await run(['-q', '-f', pathOf('supabase/tests/program_runs/availability.sql')])
 await availabilityRaces('gated', 1000)
 console.log(await run(['-q', '-f', pathOf('supabase/tests/program_runs/contract.sql')]))
@@ -235,6 +289,7 @@ await race('stale', commit('winner'), commit('stale'), 'message_id', 'PT409: PRO
 await race('retry', commit('retry'), commit('retry'), 'message_id', null, { sameReceipt: true })
 console.log(await run(['-q', '-f', pathOf('supabase/tests/program_runs/verify_concurrency.sql')]))
 console.log(await run(['-q', '-f', pathOf('supabase/tests/program_runs/choices.sql')]))
+await exerciseLoad()
 if (availabilityUndo) {
   await expectFailure(['-q', '-f', availabilityUndo], 'Undo later program migrations before undoing workout availability')
   await run(['-qAt', '-c', `select run_test.ok(exists(select 1 from pg_policy where polname = 'availability: current athlete feedback access'
@@ -242,10 +297,25 @@ if (availabilityUndo) {
 }
 await run(['-q', '-f', pathOf(`supabase/rollback/${migration}`)])
 console.log(await run(['-q', '-f', pathOf('supabase/tests/program_runs/verify_undo.sql')]))
+await run(['-q', '-f', pathOf(`supabase/migrations/${migration}`)])
+const saveSignature = 'public.save_program(uuid,text,text,integer,jsonb,jsonb)'
+await run(['-qAt', '-c', `alter function ${saveSignature} set lock_timeout to '1600ms'`])
+await expectFailure(['-q', '-f', pathOf(`supabase/rollback/${migration}`)], 'PROGRAM_RUN_UNDO_DRIFT')
+await run(['-qAt', '-c', `alter function ${saveSignature} set lock_timeout to '1500ms'`])
+await run(['-q', '-f', pathOf(`supabase/rollback/${migration}`)])
+await run(['-qAt', '-c', `select run_test.ok((select count(*) from pg_namespace where nspname like 'chalkup_runs_retired_%') >= 2, 'repeated undo keeps both archives')`])
 if (availabilityUndo) {
   await run(['-q', '-f', availabilityUndo])
   if (await parentWriterDefinitions() !== baselineParentWriters) throw new Error('PR57 undo did not restore the baseline writer bodies')
   await run(['-qAt', '-c', `select run_test.ok(to_regnamespace('athlete_workout_availability') is null
     and (select count(*) from public.workout_feedback where workout_id = run_test.id(21)) = 3, 'reverse-order undo retains feedback')`])
   console.log('PASS both PR57/58 undo orders')
+}
+if (shareUndo) {
+  await run(['-q', '-f', pathOf(`supabase/migrations/${migration}`)])
+  await run(['-q', '-f', shareUndo])
+  await expectFailure(['-q', '-f', pathOf(`supabase/rollback/${migration}`)], 'PROGRAM_RUN_UNDO_DRIFT public.issue_scheduled_workout_share')
+  await run(['-qAt', '-c', `select run_test.ok(to_regprocedure('public.issue_scheduled_workout_share(uuid,uuid,date)') is null
+    and to_regnamespace('chalkup_runs') is not null, 'PR55-first refusal never recreates the removed RPC')`])
+  console.log('PASS PR55-first undo fails closed')
 }
